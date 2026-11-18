@@ -5,4 +5,5 @@ set(OCCT_TKDESTL_GTests_FILES
   DEMesh_ShapeWriteStl_Test.cxx
   DESTL_Provider_Test.cxx
   RWStl_Reader_Test.cxx
+  RWStl_Writer_Test.cxx
 )

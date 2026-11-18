@@ -30,8 +30,9 @@
 #include <OSD_FileSystem.hxx>
 #include <OSD_OpenFile.hxx>
 #include <RWStl_Reader.hxx>
+#include <Standard_CString.hxx>
 #include <Standard_ReadLineBuffer.hxx>
-#include <iomanip>
+#include <charconv>
 #include <iostream>
 #include <cstring>
 
@@ -74,6 +75,52 @@ inline static void convertDouble(const double theValue, char* theResult)
   theResult[1] = anUnion.c[1];
   theResult[2] = anUnion.c[2];
   theResult[3] = anUnion.c[3];
+}
+
+//! Longest "%.12e" text of a double: sign, 13 digits, point and "e-308".
+static const int THE_ASCII_REAL_MAX_LEN = 20;
+
+//! Longest text of one ASCII facet, with every real at THE_ASCII_REAL_MAX_LEN.
+static const int THE_ASCII_FACET_MAX_LEN =
+  14 + 14 + 21 + 4 * (3 * THE_ASCII_REAL_MAX_LEN + 3) + 3 * 12;
+
+//! Appends a text literal without its terminating null.
+template <size_t N>
+inline static char* appendText(char* theBuffer, const char (&theText)[N])
+{
+  std::memcpy(theBuffer, theText, N - 1);
+  return theBuffer + N - 1;
+}
+
+//! Appends a real in the "%.12e" format of the C locale.
+inline static char* appendReal(char* theBuffer, const double theValue)
+{
+#ifdef __cpp_lib_to_chars
+  return std::to_chars(theBuffer,
+                       theBuffer + THE_ASCII_REAL_MAX_LEN,
+                       theValue,
+                       std::chars_format::scientific,
+                       12)
+    .ptr;
+#else
+  // GCC before 11 and libc++ lack std::to_chars for reals or do not announce it
+  return theBuffer + Sprintf(theBuffer, "%.12e", theValue);
+#endif
+}
+
+//! Appends three reals separated by spaces and a line break.
+inline static char* appendXYZ(char*        theBuffer,
+                              const double theX,
+                              const double theY,
+                              const double theZ)
+{
+  theBuffer    = appendReal(theBuffer, theX);
+  *theBuffer++ = ' ';
+  theBuffer    = appendReal(theBuffer, theY);
+  *theBuffer++ = ' ';
+  theBuffer    = appendReal(theBuffer, theZ);
+  *theBuffer++ = '\n';
+  return theBuffer;
 }
 
 class Reader : public RWStl_Reader
@@ -321,6 +368,10 @@ bool RWStl::WriteAscii(const occ::handle<Poly_Triangulation>& theMesh,
   Message_ProgressScope aPS(theProgress, "Triangles", NBTriangles);
   int                   anElem[3] = {0, 0, 0};
 
+  const size_t             aBufferSize = 64 * 1024;
+  NCollection_Array1<char> aBuffer(1, (int)aBufferSize);
+  char* const              aBufferStart = &aBuffer.ChangeFirst();
+  char*                    aPos         = aBufferStart;
   for (int aTriIter = 1; aTriIter <= NBTriangles; ++aTriIter)
   {
     const Poly_Triangle aTriangle = theMesh->Triangle(aTriIter);
@@ -340,18 +391,23 @@ bool RWStl::WriteAscii(const occ::handle<Poly_Triangulation>& theMesh,
       aVNorm.SetCoord(0.0, 0.0, 0.0);
     }
 
-    theStream << " facet normal " << std::scientific << std::setprecision(12) << aVNorm.X() << " "
-              << aVNorm.Y() << " " << aVNorm.Z() << "\n"
-              << "   outer loop\n"
-              << "     vertex " << aP1.X() << " " << aP1.Y() << " " << aP1.Z() << "\n"
-              << "     vertex " << aP2.X() << " " << aP2.Y() << " " << aP2.Z() << "\n"
-              << "     vertex " << aP3.X() << " " << aP3.Y() << " " << aP3.Z() << "\n"
-              << "   endloop\n"
-              << " endfacet\n";
-
-    if (theStream.fail())
+    aPos = appendText(aPos, " facet normal ");
+    aPos = appendXYZ(aPos, aVNorm.X(), aVNorm.Y(), aVNorm.Z());
+    aPos = appendText(aPos, "   outer loop\n     vertex ");
+    aPos = appendXYZ(aPos, aP1.X(), aP1.Y(), aP1.Z());
+    aPos = appendText(aPos, "     vertex ");
+    aPos = appendXYZ(aPos, aP2.X(), aP2.Y(), aP2.Z());
+    aPos = appendText(aPos, "     vertex ");
+    aPos = appendXYZ(aPos, aP3.X(), aP3.Y(), aP3.Z());
+    aPos = appendText(aPos, "   endloop\n endfacet\n");
+    if (aBufferSize - size_t(aPos - aBufferStart) < size_t(THE_ASCII_FACET_MAX_LEN))
     {
-      return false;
+      theStream.write(aBufferStart, aPos - aBufferStart);
+      aPos = aBufferStart;
+      if (theStream.fail())
+      {
+        return false;
+      }
     }
 
     // update progress only per 1k triangles
@@ -365,6 +421,7 @@ bool RWStl::WriteAscii(const occ::handle<Poly_Triangulation>& theMesh,
     }
   }
 
+  theStream.write(aBufferStart, aPos - aBufferStart);
   theStream << "endsolid\n";
   return !theStream.fail();
 }
