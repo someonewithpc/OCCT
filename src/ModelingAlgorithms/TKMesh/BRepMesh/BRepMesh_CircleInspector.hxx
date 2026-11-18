@@ -76,20 +76,13 @@ public:
   //! Returns list of circles shot by the reference point.
   IMeshData::ListOfInteger& GetShotCircles() { return myResIndices; }
 
-  //! Performs inspection of a circle with the given index.
-  //! @param theTargetIndex index of a circle to be checked.
-  //! @return status of the check.
-  NCollection_CellFilter_Action Inspect(const int theTargetIndex)
+  //! Returns true if the point set by SetPoint() lies in theCircle, within the tolerance.
+  bool IsShot(const BRepMesh_Circle& theCircle) const
   {
-    BRepMesh_Circle& aCircle = myCircles(theTargetIndex);
-    const double&    aRadius = aCircle.Radius();
-    if (aRadius < 0.)
-      return CellFilter_Purge;
-
-    gp_XY& aLoc = const_cast<gp_XY&>(aCircle.Location());
-
-    const double aDX = myPoint.ChangeCoord(1) - aLoc.ChangeCoord(1);
-    const double aDY = myPoint.ChangeCoord(2) - aLoc.ChangeCoord(2);
+    const double aRadius = theCircle.Radius();
+    const gp_XY& aLoc    = theCircle.Location();
+    const double aDX     = myPoint.X() - aLoc.X();
+    const double aDY     = myPoint.Y() - aLoc.Y();
 
     // This check is wrong. It is better to use
     //
@@ -108,7 +101,19 @@ public:
     // However, this change leads to hangs the test case "perf mesh bug27119".
     // So, this correction is better to be implemented in the future.
 
-    if ((aDX * aDX + aDY * aDY) - (aRadius * aRadius) <= mySqTolerance)
+    return (aDX * aDX + aDY * aDY) - (aRadius * aRadius) <= mySqTolerance;
+  }
+
+  //! Performs inspection of a circle with the given index.
+  //! @param theTargetIndex index of a circle to be checked.
+  //! @return status of the check.
+  NCollection_CellFilter_Action Inspect(const int theTargetIndex)
+  {
+    const BRepMesh_Circle& aCircle = myCircles(theTargetIndex);
+    if (aCircle.Radius() < 0.)
+      return CellFilter_Purge;
+
+    if (IsShot(aCircle))
       myResIndices.Append(theTargetIndex);
 
     return CellFilter_Keep;

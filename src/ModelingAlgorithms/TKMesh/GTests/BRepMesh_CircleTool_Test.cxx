@@ -24,6 +24,7 @@
 #include <array>
 #include <cstdlib>
 #include <ctime>
+#include <vector>
 
 namespace
 {
@@ -242,4 +243,78 @@ TEST(BRepMesh_CircleTool_Test, OCC24923_CircumCirclePassesThroughAllVertices)
   const double aFailRate = static_cast<double>(aNbFailed) / static_cast<double>(aNbTests);
   EXPECT_LE(aFailRate, 0.01) << "Too many bad circumscribed circles: " << aNbFailed << " / "
                              << aNbTests;
+}
+
+// Circles that cover a large share of the cell grid stay out of it, but Select() must return
+// the shot circles as the grid does: every live circle holding the point, latest bound first.
+TEST(BRepMesh_CircleToolTest, SelectMixesLargeAndGridCircles)
+{
+  BRepMesh_CircleTool aTool(new NCollection_IncAllocator);
+  aTool.SetMinMaxSize(gp_XY(0.0, 0.0), gp_XY(100.0, 100.0));
+  aTool.SetCellSize(100.0 / 16.0, 100.0 / 12.0);
+
+  std::srand(20261118);
+  const auto aRand = [](const double theMin, const double theMax) {
+    return theMin + (theMax - theMin) * std::rand() / RAND_MAX;
+  };
+
+  const int           aNbCircles = 600;
+  std::vector<gp_XY>  aCenters(aNbCircles + 1);
+  std::vector<double> aRadii(aNbCircles + 1, -1.0);
+  const double        aSqTol   = Precision::PConfusion() * Precision::PConfusion();
+  int                 aNbLarge = 0;
+  for (int anIndex = 1; anIndex <= aNbCircles; ++anIndex)
+  {
+    // Every fifth triangle reaches far outside the area, as the ones on a super triangle do.
+    const bool  isLarge = anIndex % 5 == 0;
+    const gp_XY aP1(aRand(0.0, 100.0), aRand(0.0, 100.0));
+    const gp_XY aP2 = aP1 + gp_XY(aRand(-3.0, 3.0), aRand(-3.0, 3.0));
+    const gp_XY aP3 = isLarge ? gp_XY(aRand(-300.0, 400.0), aRand(150.0, 300.0))
+                              : aP1 + gp_XY(aRand(-3.0, 3.0), aRand(-3.0, 3.0));
+    if (aTool.Bind(anIndex, aP1, aP2, aP3))
+    {
+      BRepMesh_CircleTool::MakeCircle(aP1, aP2, aP3, aCenters[anIndex], aRadii[anIndex]);
+      aNbLarge += aRadii[anIndex] > 50.0 ? 1 : 0;
+    }
+    else
+    {
+      aTool.MocBind(anIndex);
+    }
+
+    if (anIndex % 7 == 0)
+    {
+      const int aDeleted = 1 + std::rand() % anIndex;
+      aTool.Delete(aDeleted);
+      aRadii[aDeleted] = -1.0;
+    }
+
+    if (anIndex % 10 != 0)
+    {
+      continue;
+    }
+
+    for (int aPointIter = 0; aPointIter < 50; ++aPointIter)
+    {
+      const gp_XY      aPoint(aRand(0.0, 100.0), aRand(0.0, 100.0));
+      std::vector<int> anExpected;
+      for (int aCircle = anIndex; aCircle >= 1; --aCircle)
+      {
+        const double aRadius = aRadii[aCircle];
+        const gp_XY  aDiff   = aPoint - aCenters[aCircle];
+        if (aRadius >= 0.0 && aDiff.SquareModulus() - aRadius * aRadius <= aSqTol)
+        {
+          anExpected.push_back(aCircle);
+        }
+      }
+
+      const IMeshData::ListOfInteger& aSelected = aTool.Select(aPoint);
+      ASSERT_EQ(int(anExpected.size()), aSelected.Extent());
+      IMeshData::ListOfInteger::Iterator aSelectedIt(aSelected);
+      for (size_t anIter = 0; anIter < anExpected.size(); ++anIter, aSelectedIt.Next())
+      {
+        ASSERT_EQ(anExpected[anIter], aSelectedIt.Value());
+      }
+    }
+  }
+  EXPECT_GT(aNbLarge, 50);
 }

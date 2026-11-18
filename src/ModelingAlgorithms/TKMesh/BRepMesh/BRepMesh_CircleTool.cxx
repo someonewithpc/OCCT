@@ -30,13 +30,30 @@
 #include <BRepMesh_Circle.hxx>
 #include <BRepMesh_CircleInspector.hxx>
 
+#include <climits>
+#include <cmath>
+#include <limits>
+
+namespace
+{
+//! A circle whose bounding box covers more than 1/THE_LARGE_CIRCLE_SHARE of the cell grid is
+//! kept out of the grid and tested by every Select(). Adding it would touch that many cells,
+//! and every insertion into those cells would test it anyway.
+//! Faces with over 100 nodes get at least 5 x 5 cells. On a thin torus band thousands of circles
+//! fill one row of these each, and as a list they would be slower, so a row is not large yet.
+static const double THE_LARGE_CIRCLE_SHARE = 5.0;
+} // namespace
+
 //=================================================================================================
 
 BRepMesh_CircleTool::BRepMesh_CircleTool(const occ::handle<NCollection_IncAllocator>& theAllocator)
     : myTolerance(Precision::PConfusion()),
       myAllocator(theAllocator),
       myCellFilter(10.0, theAllocator),
-      mySelector(myTolerance, 64, theAllocator)
+      mySelector(myTolerance, 64, theAllocator),
+      myCellSize{10.0, 10.0},
+      myNbGridCells(std::numeric_limits<double>::max()),
+      myNbBinds(0)
 {
 }
 
@@ -47,8 +64,24 @@ BRepMesh_CircleTool::BRepMesh_CircleTool(const int theReservedSize,
     : myTolerance(Precision::PConfusion()),
       myAllocator(theAllocator),
       myCellFilter(10.0, theAllocator),
-      mySelector(myTolerance, std::max(theReservedSize, 64), theAllocator)
+      mySelector(myTolerance, std::max(theReservedSize, 64), theAllocator),
+      myCellSize{10.0, 10.0},
+      myNbGridCells(std::numeric_limits<double>::max()),
+      myNbBinds(0)
 {
+}
+
+//=================================================================================================
+
+void BRepMesh_CircleTool::clippedBox(const gp_XY& theLocation,
+                                     const double theRadius,
+                                     gp_XY&       theMin,
+                                     gp_XY&       theMax) const
+{
+  theMin.SetCoord(std::max(theLocation.X() - theRadius, myFaceMin.X()),
+                  std::max(theLocation.Y() - theRadius, myFaceMin.Y()));
+  theMax.SetCoord(std::min(theLocation.X() + theRadius, myFaceMax.X()),
+                  std::min(theLocation.Y() + theRadius, myFaceMax.Y()));
 }
 
 //=================================================================================================
@@ -57,17 +90,49 @@ void BRepMesh_CircleTool::bind(const int theIndex, const gp_XY& theLocation, con
 {
   BRepMesh_Circle aCirle(theLocation, theRadius);
 
-  // compute coords
-  double aMaxX = std::min(theLocation.X() + theRadius, myFaceMax.X());
-  double aMinX = std::max(theLocation.X() - theRadius, myFaceMin.X());
-  double aMaxY = std::min(theLocation.Y() + theRadius, myFaceMax.Y());
-  double aMinY = std::max(theLocation.Y() - theRadius, myFaceMin.Y());
+  gp_XY aMinPnt, aMaxPnt;
+  clippedBox(theLocation, theRadius, aMinPnt, aMaxPnt);
 
-  gp_XY aMinPnt(aMinX, aMinY);
-  gp_XY aMaxPnt(aMaxX, aMaxY);
+  LargeCircle aCells;
+  aCells.Index = theIndex;
+  aCells.Order = ++myNbBinds;
+  for (int aDim = 0; aDim < 2; ++aDim)
+  {
+    aCells.CellMin[aDim] = cellIndex(aDim, aMinPnt.Coord(aDim + 1));
+    aCells.CellMax[aDim] = cellIndex(aDim, aMaxPnt.Coord(aDim + 1));
+  }
 
-  myCellFilter.Add(theIndex, aMinPnt, aMaxPnt);
+  const double aNbCells = double(aCells.CellMax[0] - aCells.CellMin[0] + 1)
+                          * double(aCells.CellMax[1] - aCells.CellMin[1] + 1);
+  if (aCells.CellMax[0] >= aCells.CellMin[0] && aCells.CellMax[1] >= aCells.CellMin[1]
+      && aNbCells * THE_LARGE_CIRCLE_SHARE > myNbGridCells)
+  {
+    myLargeCircles.Append(aCells);
+  }
+  else
+  {
+    myCellFilter.Add(theIndex, aMinPnt, aMaxPnt);
+  }
   mySelector.Bind(theIndex, aCirle);
+  myBindOrder.SetValue(theIndex, aCells.Order);
+}
+
+//=================================================================================================
+
+void BRepMesh_CircleTool::updateGridSize()
+{
+  myNbGridCells = double(cellIndex(0, myFaceMax.X()) - cellIndex(0, myFaceMin.X()) + 1)
+                  * double(cellIndex(1, myFaceMax.Y()) - cellIndex(1, myFaceMin.Y()) + 1);
+}
+
+//=================================================================================================
+
+int BRepMesh_CircleTool::cellIndex(const int theDim, const double theCoord) const
+{
+  const double aVal = (double)(theCoord / myCellSize[theDim]);
+  return int((aVal > INT_MAX - 1)   ? fmod(aVal, (double)INT_MAX)
+             : (aVal < INT_MIN + 1) ? fmod(aVal, (double)INT_MIN)
+                                    : aVal);
 }
 
 //=================================================================================================
@@ -155,7 +220,61 @@ IMeshData::ListOfInteger& BRepMesh_CircleTool::Select(const gp_XY& thePoint)
 {
   mySelector.SetPoint(thePoint);
   myCellFilter.Inspect(thePoint, mySelector);
+  if (!myLargeCircles.IsEmpty())
+  {
+    selectLarge(thePoint);
+  }
   return mySelector.GetShotCircles();
+}
+
+//=================================================================================================
+
+void BRepMesh_CircleTool::selectLarge(const gp_XY& thePoint)
+{
+  const int aCell[2] = {cellIndex(0, thePoint.X()), cellIndex(1, thePoint.Y())};
+
+  // Drop deleted circles, keeping the bind order, and collect the shot ones.
+  myLargeShot.Clear();
+  size_t aNbAlive = 0;
+  for (size_t anIter = 0; anIter < myLargeCircles.Size(); ++anIter)
+  {
+    const LargeCircle&     aLarge  = myLargeCircles[anIter];
+    const BRepMesh_Circle& aCircle = mySelector.Circle(aLarge.Index);
+    if (aCircle.Radius() < 0.)
+    {
+      continue;
+    }
+
+    myLargeCircles[aNbAlive++] = aLarge;
+    if (aCell[0] >= aLarge.CellMin[0] && aCell[0] <= aLarge.CellMax[0]
+        && aCell[1] >= aLarge.CellMin[1] && aCell[1] <= aLarge.CellMax[1]
+        && mySelector.IsShot(aCircle))
+    {
+      myLargeShot.Append(int(aNbAlive - 1));
+    }
+  }
+  myLargeCircles.Resize(aNbAlive);
+
+  // The grid returns the circles of a cell latest bound first; merge in that order.
+  IMeshData::ListOfInteger&          aShot = mySelector.GetShotCircles();
+  IMeshData::ListOfInteger::Iterator aShotIt(aShot);
+  for (size_t anIter = myLargeShot.Size(); anIter > 0; --anIter)
+  {
+    const LargeCircle& aLarge = myLargeCircles[myLargeShot[anIter - 1]];
+    while (aShotIt.More() && myBindOrder(aShotIt.Value()) > aLarge.Order)
+    {
+      aShotIt.Next();
+    }
+
+    if (aShotIt.More())
+    {
+      aShot.InsertBefore(aLarge.Index, aShotIt);
+    }
+    else
+    {
+      aShot.Append(aLarge.Index);
+    }
+  }
 }
 
 //=================================================================================================

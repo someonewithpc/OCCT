@@ -26,6 +26,8 @@
 #include <IMeshData_Types.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_IncAllocator.hxx>
+#include <NCollection_DynamicArray.hxx>
+#include <NCollection_LinearVector.hxx>
 
 class gp_Circ2d;
 
@@ -62,6 +64,10 @@ public:
     NCollection_Array1<double> aCellSize(aCellSizeC[0], 1, 2);
     myAllocator = new NCollection_IncAllocator(IMeshData::MEMORY_BLOCK_SIZE_HUGE);
     myCellFilter.Reset(aCellSize, myAllocator);
+    myCellSize[0] = theSizeX;
+    myCellSize[1] = theSizeY;
+    myLargeCircles.Clear();
+    updateGridSize();
   }
 
   //! Sets limits of inspection area.
@@ -71,6 +77,7 @@ public:
   {
     myFaceMin = theMin;
     myFaceMax = theMax;
+    updateGridSize();
   }
 
   //! Returns true if cell filter contains no circle.
@@ -126,6 +133,33 @@ private:
   //! @param theRadius radius of a circle.
   void bind(const int theIndex, const gp_XY& theLocation, const double theRadius);
 
+  //! Clips the bounding box of a circle to the inspection area, as the cell grid stores it.
+  void clippedBox(const gp_XY& theLocation,
+                  const double theRadius,
+                  gp_XY&       theMin,
+                  gp_XY&       theMax) const;
+
+  //! Returns the index of the grid cell holding theCoord in dimension theDim,
+  //! computed as NCollection_CellFilter does.
+  int cellIndex(const int theDim, const double theCoord) const;
+
+  //! Updates the number of grid cells covering the inspection area.
+  Standard_EXPORT void updateGridSize();
+
+  //! Adds the large circles shot by the point set in the selector to its result,
+  //! in the order the cell grid would have returned them.
+  void selectLarge(const gp_XY& thePoint);
+
+private:
+  //! Circle kept out of the cell grid, with the range of grid cells it would cover.
+  struct LargeCircle
+  {
+    int Index;
+    int Order;
+    int CellMin[2];
+    int CellMax[2];
+  };
+
 private:
   double                                myTolerance;
   occ::handle<NCollection_IncAllocator> myAllocator;
@@ -133,6 +167,13 @@ private:
   BRepMesh_CircleInspector              mySelector;
   gp_XY                                 myFaceMax;
   gp_XY                                 myFaceMin;
+  double                                myCellSize[2];
+  double                                myNbGridCells;
+  //! Bind order of each circle; the cell grid returns the circles of a cell latest first.
+  NCollection_DynamicArray<int>         myBindOrder;
+  int                                   myNbBinds;
+  NCollection_LinearVector<LargeCircle> myLargeCircles;
+  NCollection_LinearVector<int>         myLargeShot;
 };
 
 #endif
