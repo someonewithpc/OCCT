@@ -238,6 +238,7 @@ HLRBRep_Data::HLRBRep_Data(const int NV, const int NE, const int NF)
       myEData(0, NE),
       myFData(0, NF),
       myEdgeIndices(0, NE),
+      myEdgeMinMax(0, NE),
       myToler((float)1e-5),
       myLLProps(2, Epsilon(1.)),
       myFLProps(2, Epsilon(1.)),
@@ -694,6 +695,33 @@ void HLRBRep_Data::Update(const HLRAlgo_Projector& P)
 
 //=================================================================================================
 
+namespace
+{
+//! Box test of NextEdge. The depth is tested on one side only, so that edges in front of
+//! the face are kept.
+inline bool isOutOfFaceBox(const HLRAlgo_EdgesBlock::MinMaxIndices& theFace,
+                           const HLRAlgo_EdgesBlock::MinMaxIndices& theEdge)
+{
+  return ((theFace.Max[0] - theEdge.Min[0]) & 0x80008000) != 0
+         || ((theEdge.Max[0] - theFace.Min[0]) & 0x80008000) != 0
+         || ((theFace.Max[1] - theEdge.Min[1]) & 0x80008000) != 0
+         || ((theEdge.Max[1] - theFace.Min[1]) & 0x80008000) != 0
+         || ((theFace.Max[2] - theEdge.Min[2]) & 0x80008000) != 0
+         || ((theEdge.Max[2] - theFace.Min[2]) & 0x80008000) != 0
+         || ((theFace.Max[3] - theEdge.Min[3]) & 0x80008000) != 0
+         || ((theEdge.Max[3] - theFace.Min[3]) & 0x80008000) != 0
+         || ((theFace.Max[4] - theEdge.Min[4]) & 0x80008000) != 0
+         || ((theEdge.Max[4] - theFace.Min[4]) & 0x80008000) != 0
+         || ((theFace.Max[5] - theEdge.Min[5]) & 0x80008000) != 0
+         || ((theEdge.Max[5] - theFace.Min[5]) & 0x80008000) != 0
+         || ((theFace.Max[6] - theEdge.Min[6]) & 0x80008000) != 0
+         || ((theEdge.Max[6] - theFace.Min[6]) & 0x80008000) != 0
+         || ((theFace.Max[7] - theEdge.Min[7]) & 0x80008000) != 0;
+}
+} // namespace
+
+//=================================================================================================
+
 void HLRBRep_Data::InitBoundSort(const HLRAlgo_EdgesBlock::MinMaxIndices& MinMaxTot,
                                  const int                                e1,
                                  const int                                e2)
@@ -725,6 +753,7 @@ void HLRBRep_Data::InitBoundSort(const HLRAlgo_EdgesBlock::MinMaxIndices& MinMax
       { //- rejection en z
         myNbrSortEd++;
         myEdgeIndices(myNbrSortEd) = e;
+        myEdgeMinMax(myNbrSortEd)  = *myLEMinMax;
       }
     }
   }
@@ -860,9 +889,9 @@ void HLRBRep_Data::NextEdge(const bool skip)
     ((HLRBRep_EdgeData*)myLEData)->HideCount(myHideCount - 1);
     return;
   }
-  else
-  {
-    myLE         = Edge();
+
+  const auto aLoadSortedEdge = [this](const int theSortedIndex) {
+    myLE         = myEdgeIndices(theSortedIndex);
     myLEOutLine  = false;
     myLEInternal = false;
     myLEDouble   = false;
@@ -871,47 +900,33 @@ void HLRBRep_Data::NextEdge(const bool skip)
     myLEMinMax   = &myLEData->MinMax();
     myLETol      = myLEData->Tolerance();
     myLEType     = myLEGeom->GetType();
-  }
-  if (((HLRBRep_EdgeData*)myLEData)->Vertical())
+  };
+
+  // The box test only reads data that is fixed during hiding, so it runs first, on the compact
+  // copy of the boxes. The other tests see the same edges in the same order as before.
+  const bool isScanned = myCurSortEd <= myNbrSortEd;
+  for (; myCurSortEd <= myNbrSortEd; ++myCurSortEd)
   {
-    NextEdge();
-    return;
+    if (isOutOfFaceBox(*iFaceMinMax, myEdgeMinMax(myCurSortEd)))
+    {
+      continue;
+    }
+    aLoadSortedEdge(myCurSortEd);
+    if (myLEData->Vertical() || myLEData->HideCount() > myHideCount - 2
+        || myLEData->Status().AllHidden()
+        || iFaceGeom->IsAbove(iFaceBack, myLEGeom, (double)myLETol))
+    {
+      continue;
+    }
+    return; // edge is OK
   }
-  if (((HLRBRep_EdgeData*)myLEData)->HideCount() > myHideCount - 2)
+
+  // The edge-by-edge scan left the last edge current, and the face edge branch above writes the
+  // hide count of the current edge after it returns.
+  if (isScanned)
   {
-    NextEdge();
-    return;
+    aLoadSortedEdge(myNbrSortEd);
   }
-  if (((HLRBRep_EdgeData*)myLEData)->Status().AllHidden())
-  {
-    NextEdge();
-    return;
-  }
-  if (((iFaceMinMax->Max[0] - myLEMinMax->Min[0]) & 0x80008000) != 0
-      || ((myLEMinMax->Max[0] - iFaceMinMax->Min[0]) & 0x80008000) != 0
-      || ((iFaceMinMax->Max[1] - myLEMinMax->Min[1]) & 0x80008000) != 0
-      || ((myLEMinMax->Max[1] - iFaceMinMax->Min[1]) & 0x80008000) != 0
-      || ((iFaceMinMax->Max[2] - myLEMinMax->Min[2]) & 0x80008000) != 0
-      || ((myLEMinMax->Max[2] - iFaceMinMax->Min[2]) & 0x80008000) != 0
-      || ((iFaceMinMax->Max[3] - myLEMinMax->Min[3]) & 0x80008000) != 0
-      || ((myLEMinMax->Max[3] - iFaceMinMax->Min[3]) & 0x80008000) != 0
-      || ((iFaceMinMax->Max[4] - myLEMinMax->Min[4]) & 0x80008000) != 0
-      || ((myLEMinMax->Max[4] - iFaceMinMax->Min[4]) & 0x80008000) != 0
-      || ((iFaceMinMax->Max[5] - myLEMinMax->Min[5]) & 0x80008000) != 0
-      || ((myLEMinMax->Max[5] - iFaceMinMax->Min[5]) & 0x80008000) != 0
-      || ((iFaceMinMax->Max[6] - myLEMinMax->Min[6]) & 0x80008000) != 0
-      || ((myLEMinMax->Max[6] - iFaceMinMax->Min[6]) & 0x80008000) != 0
-      || ((iFaceMinMax->Max[7] - myLEMinMax->Min[7]) & 0x80008000) != 0)
-  { //-- rejection en z
-    NextEdge();
-    return;
-  }
-  if (iFaceGeom->IsAbove(iFaceBack, myLEGeom, (double)myLETol))
-  {
-    NextEdge();
-    return;
-  }
-  // edge is OK
 }
 
 //=================================================================================================

@@ -226,6 +226,7 @@ private:
   NCollection_Array1<HLRBRep_EdgeData>                          myEData;
   NCollection_Array1<HLRBRep_FaceData>                          myFData;
   NCollection_Array1<int>                                       myEdgeIndices;
+  NCollection_Array1<HLRAlgo_EdgesBlock::MinMaxIndices>         myEdgeMinMax;
   float                                                         myToler;
   HLRAlgo_Projector                                             myProj;
   HLRBRep_CLProps                                               myLLProps;
