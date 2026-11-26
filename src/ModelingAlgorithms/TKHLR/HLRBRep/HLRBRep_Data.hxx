@@ -198,6 +198,7 @@ public:
 
 private:
   class RejectionCache;
+  class EdgeGrid;
 
   //! Orient the OutLines (left must be inside projection).
   //! Returns True if the face of a closed shell has been
@@ -276,6 +277,7 @@ private:
   HLRAlgo_Interference                                          myIntf;
   bool                                                          myAboveIntf;
   std::unique_ptr<RejectionCache>                               myRejectionCache;
+  std::unique_ptr<EdgeGrid>                                     myEdgeGrid;
 };
 
 #include <HLRBRep_Data.lxx>

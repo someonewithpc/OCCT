@@ -201,6 +201,199 @@ private:
   size_t                                                           myWordsPerRow = 0;
 };
 
+//! Uniform grid over the first two directions of the quantised edge boxes. It gives a hiding
+//! face the edges whose boxes overlap its own in these directions, a superset of the edges
+//! that pass the box test of NextEdge.
+class HLRBRep_Data::EdgeGrid
+{
+public:
+  //! Bins the boxes 1 to theNbBoxes of theBoxes.
+  void Build(const NCollection_Array1<HLRAlgo_EdgesBlock::MinMaxIndices>& theBoxes,
+             const int                                                    theNbBoxes)
+  {
+    myNbBoxes   = theNbBoxes;
+    myIsBuilt   = theNbBoxes >= THE_MIN_NB_BOXES;
+    myIsCurrent = false;
+    if (!myIsBuilt)
+    {
+      return;
+    }
+
+    int aDimBits = 0;
+    while ((1 << (2 * aDimBits)) < theNbBoxes && aDimBits < THE_MAX_DIM_BITS)
+    {
+      ++aDimBits;
+    }
+    myDim   = 1 << aDimBits;
+    myShift = THE_COORD_BITS - aDimBits;
+
+    myCellStart.Clear();
+    myCellStart.Resize(static_cast<size_t>(myDim) * myDim + 1, 0);
+    myWideBoxes.Clear();
+    for (int aBox = 1; aBox <= theNbBoxes; ++aBox)
+    {
+      CellRange aRange;
+      if (!cellRange(theBoxes(aBox), aRange))
+      {
+        myWideBoxes.Append(aBox);
+        continue;
+      }
+      for (int aY = aRange.Y0; aY <= aRange.Y1; ++aY)
+      {
+        for (int aX = aRange.X0; aX <= aRange.X1; ++aX)
+        {
+          ++myCellStart[static_cast<size_t>(aY) * myDim + aX + 1];
+        }
+      }
+    }
+    for (size_t aCell = 1; aCell < myCellStart.Size(); ++aCell)
+    {
+      myCellStart[aCell] += myCellStart[aCell - 1];
+    }
+
+    NCollection_LinearVector<int> aFill(myCellStart);
+    myCellBoxes.Clear();
+    myCellBoxes.Resize(static_cast<size_t>(myCellStart.Last()), 0);
+    for (int aBox = 1; aBox <= theNbBoxes; ++aBox)
+    {
+      CellRange aRange;
+      if (!cellRange(theBoxes(aBox), aRange))
+      {
+        continue;
+      }
+      for (int aY = aRange.Y0; aY <= aRange.Y1; ++aY)
+      {
+        for (int aX = aRange.X0; aX <= aRange.X1; ++aX)
+        {
+          myCellBoxes[static_cast<size_t>(aFill[static_cast<size_t>(aY) * myDim + aX]++)] = aBox;
+        }
+      }
+    }
+
+    myStamps.Clear();
+    myStamps.Resize(static_cast<size_t>(theNbBoxes) + 1, 0);
+    myStamp = 0;
+  }
+
+  //! Collects in ascending order the boxes that can overlap theFaceBox. When they are too many,
+  //! or the grid was not built, the face scans all boxes instead.
+  void Select(const HLRAlgo_EdgesBlock::MinMaxIndices& theFaceBox)
+  {
+    myIsCurrent = false;
+    myCursor    = 0;
+    CellRange aRange;
+    if (!myIsBuilt || !cellRange(theFaceBox, aRange, false))
+    {
+      return;
+    }
+
+    size_t aNbItems = myWideBoxes.Size();
+    for (int aY = aRange.Y0; aY <= aRange.Y1; ++aY)
+    {
+      const size_t aRow = static_cast<size_t>(aY) * myDim;
+      aNbItems +=
+        static_cast<size_t>(myCellStart[aRow + aRange.X1 + 1] - myCellStart[aRow + aRange.X0]);
+    }
+    if (aNbItems > static_cast<size_t>(myNbBoxes) / 2)
+    {
+      return;
+    }
+
+    if (++myStamp == std::numeric_limits<int>::max())
+    {
+      for (int& aStamp : myStamps)
+      {
+        aStamp = 0;
+      }
+      myStamp = 1;
+    }
+    myCandidates.Clear();
+    const auto anAdd = [this](const int theBox) {
+      if (myStamps[static_cast<size_t>(theBox)] != myStamp)
+      {
+        myStamps[static_cast<size_t>(theBox)] = myStamp;
+        myCandidates.Append(theBox);
+      }
+    };
+    for (int aY = aRange.Y0; aY <= aRange.Y1; ++aY)
+    {
+      const size_t aRow   = static_cast<size_t>(aY) * myDim;
+      const int    aFirst = myCellStart[aRow + aRange.X0];
+      const int    aLast  = myCellStart[aRow + aRange.X1 + 1];
+      for (int anItem = aFirst; anItem < aLast; ++anItem)
+      {
+        anAdd(myCellBoxes[static_cast<size_t>(anItem)]);
+      }
+    }
+    for (const int aBox : myWideBoxes)
+    {
+      anAdd(aBox);
+    }
+    std::sort(myCandidates.begin(), myCandidates.end());
+    myIsCurrent = true;
+  }
+
+  //! Returns the first selected box from theBox on, or the number of boxes plus one if none is
+  //! left. Calls of one face must come with growing theBox.
+  int Next(const int theBox)
+  {
+    if (!myIsCurrent)
+    {
+      return theBox;
+    }
+    while (myCursor < myCandidates.Size() && myCandidates[myCursor] < theBox)
+    {
+      ++myCursor;
+    }
+    return myCursor < myCandidates.Size() ? myCandidates[myCursor] : myNbBoxes + 1;
+  }
+
+private:
+  struct CellRange
+  {
+    int X0, X1, Y0, Y1;
+  };
+
+  //! Cells covered by the box in the first two directions. Returns false for a box with an empty
+  //! range and, if theToLimit, for a box that covers too many cells.
+  bool cellRange(const HLRAlgo_EdgesBlock::MinMaxIndices& theBox,
+                 CellRange&                               theRange,
+                 const bool                               theToLimit = true) const
+  {
+    const int aXMin = (theBox.Min[0] >> 16) & THE_COORD_MASK;
+    const int aXMax = (theBox.Max[0] >> 16) & THE_COORD_MASK;
+    const int aYMin = theBox.Min[0] & THE_COORD_MASK;
+    const int aYMax = theBox.Max[0] & THE_COORD_MASK;
+    if (aXMin > aXMax || aYMin > aYMax)
+    {
+      return false;
+    }
+    theRange = {aXMin >> myShift, aXMax >> myShift, aYMin >> myShift, aYMax >> myShift};
+    return !theToLimit
+           || (theRange.X1 - theRange.X0 + 1) * (theRange.Y1 - theRange.Y0 + 1)
+                <= THE_MAX_CELLS_PER_BOX;
+  }
+
+  static constexpr int THE_COORD_BITS        = 15;
+  static constexpr int THE_COORD_MASK        = (1 << THE_COORD_BITS) - 1;
+  static constexpr int THE_MAX_DIM_BITS      = 8;
+  static constexpr int THE_MIN_NB_BOXES      = 1024;
+  static constexpr int THE_MAX_CELLS_PER_BOX = 16;
+
+  NCollection_LinearVector<int> myCellStart;
+  NCollection_LinearVector<int> myCellBoxes;
+  NCollection_LinearVector<int> myWideBoxes;
+  NCollection_LinearVector<int> myCandidates;
+  NCollection_LinearVector<int> myStamps;
+  size_t                        myCursor    = 0;
+  int                           myStamp     = 0;
+  int                           myNbBoxes   = 0;
+  int                           myDim       = 1;
+  int                           myShift     = THE_COORD_BITS;
+  bool                          myIsBuilt   = false;
+  bool                          myIsCurrent = false;
+};
+
 //-- ================================================================================
 
 //=================================================================================================
@@ -244,7 +437,8 @@ HLRBRep_Data::HLRBRep_Data(const int NV, const int NE, const int NF)
       myFLProps(2, Epsilon(1.)),
       mySLProps(2, Epsilon(1.)),
       myHideCount(0),
-      myRejectionCache(std::make_unique<RejectionCache>(static_cast<size_t>(NE)))
+      myRejectionCache(std::make_unique<RejectionCache>(static_cast<size_t>(NE))),
+      myEdgeGrid(std::make_unique<EdgeGrid>())
 {
 }
 
@@ -255,6 +449,7 @@ HLRBRep_Data::~HLRBRep_Data() = default;
 void HLRBRep_Data::Destroy()
 {
   myRejectionCache.reset();
+  myEdgeGrid.reset();
 }
 
 //=================================================================================================
@@ -757,6 +952,12 @@ void HLRBRep_Data::InitBoundSort(const HLRAlgo_EdgesBlock::MinMaxIndices& MinMax
       }
     }
   }
+
+  if (!myEdgeGrid)
+  {
+    myEdgeGrid = std::make_unique<EdgeGrid>();
+  }
+  myEdgeGrid->Build(myEdgeMinMax, myNbrSortEd);
 }
 
 //=================================================================================================
@@ -776,6 +977,7 @@ void HLRBRep_Data::InitEdge(
   iFaceMinMax = &iFaceData->Wires()->MinMax();
   iFaceType   = iFaceGeom->GetType();
   iFaceTest   = !iFaceSimp;
+  myEdgeGrid->Select(*iFaceMinMax);
   mySLProps.SetSurface(iFaceGeom);
   myIntersector.Load(iFaceGeom);
 
@@ -903,9 +1105,11 @@ void HLRBRep_Data::NextEdge(const bool skip)
   };
 
   // The box test only reads data that is fixed during hiding, so it runs first, on the compact
-  // copy of the boxes. The other tests see the same edges in the same order as before.
+  // copy of the boxes, and the grid skips edges it would reject. The other tests see the same
+  // edges in the same order as before.
   const bool isScanned = myCurSortEd <= myNbrSortEd;
-  for (; myCurSortEd <= myNbrSortEd; ++myCurSortEd)
+  for (myCurSortEd = myEdgeGrid->Next(myCurSortEd); myCurSortEd <= myNbrSortEd;
+       myCurSortEd = myEdgeGrid->Next(myCurSortEd + 1))
   {
     if (isOutOfFaceBox(*iFaceMinMax, myEdgeMinMax(myCurSortEd)))
     {

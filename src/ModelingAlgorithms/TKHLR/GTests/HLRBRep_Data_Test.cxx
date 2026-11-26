@@ -13,6 +13,9 @@
 
 #include <BRep_Builder.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepGProp.hxx>
+#include <BRepLib.hxx>
+#include <GProp_GProps.hxx>
 #include <gp.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
@@ -30,7 +33,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -93,6 +99,79 @@ HLRResultCounts performExactHLR(const TopoDS_Face& theFirstFace, const TopoDS_Fa
   const occ::handle<HLRBRep_Algo> anAlgorithm = performExactHLR(aCompound);
 
   return {countResultEdges(anAlgorithm, true), countResultEdges(anAlgorithm, false)};
+}
+
+double sharpEdgesLength(const occ::handle<HLRBRep_Algo>& theAlgorithm, const bool theVisible)
+{
+  HLRBRep_HLRToShape aResultBuilder(theAlgorithm);
+  const TopoDS_Shape aResult = theVisible ? aResultBuilder.VCompound() : aResultBuilder.HCompound();
+  if (aResult.IsNull())
+  {
+    return 0.0;
+  }
+  BRepLib::BuildCurves3d(aResult);
+  GProp_GProps aProps;
+  BRepGProp::LinearProperties(aResult, aProps);
+  return aProps.Mass();
+}
+
+struct AxisRectangle
+{
+  double XMin, XMax, YMin, YMax;
+};
+
+//! Length of the axis-parallel segment from (theX0, theY0) to (theX1, theY1), theX0 <= theX1 and
+//! theY0 <= theY1, that lies inside the union of theRectangles.
+double coveredLength(const double                      theX0,
+                     const double                      theY0,
+                     const double                      theX1,
+                     const double                      theY1,
+                     const std::vector<AxisRectangle>& theRectangles)
+{
+  const bool                             isAlongX = theY0 == theY1;
+  std::vector<std::pair<double, double>> aRanges;
+  for (const AxisRectangle& aRect : theRectangles)
+  {
+    if (isAlongX ? (theY0 <= aRect.YMin || theY0 >= aRect.YMax)
+                 : (theX0 <= aRect.XMin || theX0 >= aRect.XMax))
+    {
+      continue;
+    }
+    const double aFirst = isAlongX ? std::max(theX0, aRect.XMin) : std::max(theY0, aRect.YMin);
+    const double aLast  = isAlongX ? std::min(theX1, aRect.XMax) : std::min(theY1, aRect.YMax);
+    if (aFirst < aLast)
+    {
+      aRanges.emplace_back(aFirst, aLast);
+    }
+  }
+  std::sort(aRanges.begin(), aRanges.end());
+  double aLength = 0.0;
+  double anEnd   = -1.0e100;
+  for (const std::pair<double, double>& aRange : aRanges)
+  {
+    const double aStart = std::max(aRange.first, anEnd);
+    if (aRange.second > aStart)
+    {
+      aLength += aRange.second - aStart;
+      anEnd = aRange.second;
+    }
+  }
+  return aLength;
+}
+
+//! Hidden length of the boundary of theRect under theCovers.
+double hiddenBoundaryLength(const AxisRectangle&              theRect,
+                            const std::vector<AxisRectangle>& theCovers)
+{
+  return coveredLength(theRect.XMin, theRect.YMin, theRect.XMax, theRect.YMin, theCovers)
+         + coveredLength(theRect.XMin, theRect.YMax, theRect.XMax, theRect.YMax, theCovers)
+         + coveredLength(theRect.XMin, theRect.YMin, theRect.XMin, theRect.YMax, theCovers)
+         + coveredLength(theRect.XMax, theRect.YMin, theRect.XMax, theRect.YMax, theCovers);
+}
+
+double perimeter(const AxisRectangle& theRect)
+{
+  return 2.0 * ((theRect.XMax - theRect.XMin) + (theRect.YMax - theRect.YMin));
 }
 } // namespace
 
@@ -159,4 +238,49 @@ TEST(HLRBRep_DataTest, RejectionBitsCrossWordBoundary)
   EXPECT_EQ(aForwardCounts.HiddenEdges, 16);
   EXPECT_EQ(aReverseCounts.VisibleEdges, aForwardCounts.VisibleEdges);
   EXPECT_EQ(aReverseCounts.HiddenEdges, aForwardCounts.HiddenEdges);
+}
+
+// Enough edges for the edge grid of HLRBRep_Data: hiding faces of every size, from tiles that see
+// a few neighbours to a strip whose edges span the whole grid, must still hide every edge they
+// cover.
+TEST(HLRBRep_DataTest, ManyTilesAreHiddenByCoverAndStrip)
+{
+  constexpr int       THE_NB_TILES = 24;
+  constexpr double    THE_PITCH    = 1.5;
+  const AxisRectangle aCover       = {3.3, 17.2, 5.1, 20.4};
+  const AxisRectangle aStrip       = {-1.0, 37.0, 10.2, 10.9};
+
+  TopoDS_Compound aCompound;
+  BRep_Builder    aBuilder;
+  aBuilder.MakeCompound(aCompound);
+  double aVisibleLength = perimeter(aCover);
+  double aHiddenLength  = 0.0;
+  for (int aRow = 0; aRow < THE_NB_TILES; ++aRow)
+  {
+    for (int aCol = 0; aCol < THE_NB_TILES; ++aCol)
+    {
+      const AxisRectangle aTile = {aCol * THE_PITCH,
+                                   aCol * THE_PITCH + 1.0,
+                                   aRow * THE_PITCH,
+                                   aRow * THE_PITCH + 1.0};
+      aBuilder.Add(aCompound,
+                   makeRectangularFace(0.0, aTile.XMin, aTile.XMax, aTile.YMin, aTile.YMax));
+      const double aHidden = hiddenBoundaryLength(aTile, {aCover, aStrip});
+      aHiddenLength += aHidden;
+      aVisibleLength += perimeter(aTile) - aHidden;
+    }
+  }
+  aBuilder.Add(aCompound,
+               makeRectangularFace(1.0, aStrip.XMin, aStrip.XMax, aStrip.YMin, aStrip.YMax));
+  const double aStripHidden = hiddenBoundaryLength(aStrip, {aCover});
+  aHiddenLength += aStripHidden;
+  aVisibleLength += perimeter(aStrip) - aStripHidden;
+  aBuilder.Add(aCompound,
+               makeRectangularFace(2.0, aCover.XMin, aCover.XMax, aCover.YMin, aCover.YMax));
+
+  const occ::handle<HLRBRep_Algo> anAlgorithm = performExactHLR(aCompound);
+  ASSERT_FALSE(anAlgorithm->DataStructure().IsNull());
+  EXPECT_EQ(anAlgorithm->DataStructure()->NbEdges(), 4 * (THE_NB_TILES * THE_NB_TILES + 2));
+  EXPECT_NEAR(sharpEdgesLength(anAlgorithm, true), aVisibleLength, 1.0e-6);
+  EXPECT_NEAR(sharpEdgesLength(anAlgorithm, false), aHiddenLength, 1.0e-6);
 }
