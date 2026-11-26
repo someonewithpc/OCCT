@@ -27,6 +27,9 @@
 #include <Standard_Integer.hxx>
 #include <NCollection_Array1.hxx>
 
+#include <cstdint>
+#include <memory>
+
 class TopoDS_Edge;
 class gp_Pnt;
 class gp_Vec;
@@ -52,7 +55,11 @@ public:
   //! Creates an undefined Curve.
   Standard_EXPORT HLRBRep_Curve();
 
-  void Projector(const HLRAlgo_Projector* Proj) { myProj = Proj; }
+  void Projector(const HLRAlgo_Projector* Proj)
+  {
+    myProj = Proj;
+    mySamples.Clear();
+  }
 
   //! Returns the 3D curve.
   BRepAdaptor_Curve& Curve();
@@ -125,6 +132,10 @@ public:
 
   //! Computes the point of parameter U on the curve.
   gp_Pnt2d Value(const double U) const;
+
+  //! Same point as Value(), kept by the exact parameter value for the next call. Intersections
+  //! of the projected edges sample the edge at the same parameters for each pair it is part of.
+  Standard_EXPORT gp_Pnt2d SampledValue(const double U) const;
 
   //! Computes the point of parameter U on the curve.
   Standard_EXPORT void D0(const double U, gp_Pnt2d& P) const;
@@ -200,6 +211,49 @@ public:
   Standard_EXPORT void Multiplicities(NCollection_Array1<int>& mu) const;
 
 private:
+  //! Points of SampledValue() in an open addressing table. A copy starts empty.
+  class SampleCache
+  {
+  public:
+    struct Entry
+    {
+      uint64_t Key;
+      gp_Pnt2d Point;
+    };
+
+    SampleCache() = default;
+
+    SampleCache(const SampleCache&) noexcept {}
+
+    SampleCache& operator=(const SampleCache&) noexcept
+    {
+      Clear();
+      return *this;
+    }
+
+    void Clear() noexcept
+    {
+      myEntries.reset();
+      myCapacity = 0;
+      myNbUsed   = 0;
+    }
+
+    //! Returns the entry of theKey, or the free entry it goes to, or null if the table is full.
+    Entry* Find(const uint64_t theKey);
+
+    //! Marks the free entry returned by Find() as used.
+    void Add(Entry& theEntry, const uint64_t theKey, const gp_Pnt2d& thePoint);
+
+    static constexpr uint64_t THE_FREE_KEY = ~uint64_t{0};
+
+  private:
+    void allocate(const int theCapacity);
+
+    std::unique_ptr<Entry[]> myEntries;
+    int                      myCapacity = 0;
+    int                      myNbUsed   = 0;
+  };
+
   BRepAdaptor_Curve        myCurve;
   GeomAbs_CurveType        myType;
   const HLRAlgo_Projector* myProj;
@@ -208,6 +262,7 @@ private:
   double                   myVX;
   double                   myVZ;
   double                   myOF;
+  mutable SampleCache      mySamples;
 };
 
 #include <HLRBRep_Curve.lxx>

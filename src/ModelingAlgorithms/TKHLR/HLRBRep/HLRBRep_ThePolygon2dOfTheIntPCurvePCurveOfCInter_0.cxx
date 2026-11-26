@@ -26,14 +26,28 @@
 #include <HLRBRep_ThePolygon2dOfTheIntPCurvePCurveOfCInter.hxx>
 
 #include <Standard_OutOfRange.hxx>
+#include <HLRBRep_Curve.hxx>
 #include <HLRBRep_CurveTool.hxx>
 #include <IntRes2d_Domain.hxx>
 #include <Bnd_Box2d.hxx>
 #include <gp_Pnt2d.hxx>
 
+namespace
+{
+//! Polygons of one edge are built once per edge pair with the same samples, so they go
+//! through the sample cache of the curve.
+struct HLRBRep_PolygonCurveTool
+{
+  static gp_Pnt2d Value(const HLRBRep_CurvePtr theCurve, const double theU)
+  {
+    return static_cast<const HLRBRep_Curve*>(theCurve)->SampledValue(theU);
+  }
+};
+} // namespace
+
 #define TheCurve HLRBRep_CurvePtr
 #define TheCurve_hxx <HLRBRep_TypeDef.hxx>
-#define TheCurveTool HLRBRep_CurveTool
+#define TheCurveTool HLRBRep_PolygonCurveTool
 #define TheCurveTool_hxx <HLRBRep_CurveTool.hxx>
 #define IntCurve_Polygon2dGen HLRBRep_ThePolygon2dOfTheIntPCurvePCurveOfCInter
 #define IntCurve_Polygon2dGen_hxx <HLRBRep_ThePolygon2dOfTheIntPCurvePCurveOfCInter.hxx>

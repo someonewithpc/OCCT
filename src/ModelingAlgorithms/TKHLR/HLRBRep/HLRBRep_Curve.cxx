@@ -42,6 +42,8 @@
 #include <NCollection_Array1.hxx>
 #include <TopoDS_Edge.hxx>
 
+#include <cstring>
+
 // OCC155 // jfa 05.03.2002 // bad vectors projection
 //=================================================================================================
 
@@ -52,6 +54,93 @@ HLRBRep_Curve::HLRBRep_Curve() = default;
 void HLRBRep_Curve::Curve(const TopoDS_Edge& E)
 {
   myCurve.Initialize(E);
+  mySamples.Clear();
+}
+
+//=================================================================================================
+
+void HLRBRep_Curve::SampleCache::allocate(const int theCapacity)
+{
+  std::unique_ptr<Entry[]> anOld         = std::move(myEntries);
+  const int                anOldCapacity = myCapacity;
+  myEntries.reset(new Entry[theCapacity]);
+  myCapacity = theCapacity;
+  myNbUsed   = 0;
+  for (int anIndex = 0; anIndex < theCapacity; ++anIndex)
+  {
+    myEntries[anIndex].Key = THE_FREE_KEY;
+  }
+  for (int anIndex = 0; anIndex < anOldCapacity; ++anIndex)
+  {
+    if (anOld[anIndex].Key != THE_FREE_KEY)
+    {
+      Entry* anEntry = Find(anOld[anIndex].Key);
+      Add(*anEntry, anOld[anIndex].Key, anOld[anIndex].Point);
+    }
+  }
+}
+
+//=================================================================================================
+
+HLRBRep_Curve::SampleCache::Entry* HLRBRep_Curve::SampleCache::Find(const uint64_t theKey)
+{
+  constexpr int THE_FIRST_CAPACITY = 256;
+  constexpr int THE_MAX_CAPACITY   = 512;
+  if (myCapacity == 0)
+  {
+    allocate(THE_FIRST_CAPACITY);
+  }
+  if (4 * myNbUsed >= 3 * myCapacity && myCapacity < THE_MAX_CAPACITY)
+  {
+    allocate(2 * myCapacity);
+  }
+  const bool isFull = 4 * myNbUsed >= 3 * myCapacity;
+
+  const uint64_t aMask = static_cast<uint64_t>(myCapacity - 1);
+  for (uint64_t anIndex = (theKey * 0x9E3779B97F4A7C15ull) >> 40;; ++anIndex)
+  {
+    Entry& anEntry = myEntries[anIndex & aMask];
+    if (anEntry.Key == theKey)
+    {
+      return &anEntry;
+    }
+    if (anEntry.Key == THE_FREE_KEY)
+    {
+      return isFull ? nullptr : &anEntry;
+    }
+  }
+}
+
+//=================================================================================================
+
+void HLRBRep_Curve::SampleCache::Add(Entry&          theEntry,
+                                     const uint64_t  theKey,
+                                     const gp_Pnt2d& thePoint)
+{
+  theEntry.Key   = theKey;
+  theEntry.Point = thePoint;
+  ++myNbUsed;
+}
+
+//=================================================================================================
+
+gp_Pnt2d HLRBRep_Curve::SampledValue(const double U) const
+{
+  uint64_t aKey;
+  std::memcpy(&aKey, &U, sizeof(aKey));
+  SampleCache::Entry* anEntry = aKey != SampleCache::THE_FREE_KEY ? mySamples.Find(aKey) : nullptr;
+  if (anEntry != nullptr && anEntry->Key == aKey)
+  {
+    return anEntry->Point;
+  }
+
+  gp_Pnt2d aPoint;
+  D0(U, aPoint);
+  if (anEntry != nullptr)
+  {
+    mySamples.Add(*anEntry, aKey, aPoint);
+  }
+  return aPoint;
 }
 
 //=================================================================================================
