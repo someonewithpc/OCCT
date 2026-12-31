@@ -640,3 +640,34 @@ TEST(BRepClass3d_SolidClassifierTest, LineInsideEdgeTolerance_MaterialPointsStay
     }
   }
 }
+
+//==================================================================================================
+
+// Each point is within 1e-7 of two faces, and the earlier point used to change its state
+TEST(BRepClass3d_SolidClassifierTest, OCC1692_StateDoesNotDependOnEarlierPoints)
+{
+  struct Case
+  {
+    TopoDS_Shape Solid;
+    double       Tolerance;
+    gp_Pnt       Earlier;
+    gp_Pnt       Point;
+  };
+
+  const TopoDS_Shape aBox      = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+  const TopoDS_Shape aCylinder = BRepPrimAPI_MakeCylinder(5.0, 10.0).Shape();
+  const Case         aCases[]  = {
+    {aBox, 1.0e-3, gp_Pnt(5.0, 8.0, 9.9995), gp_Pnt(1.0, 9.0e-8, 10.0 - 9.0e-8)},
+    {aBox, 1.0e-7, gp_Pnt(-5.0e-8, 10.0 + 9.0e-8, 6.0), gp_Pnt(7.0, 5.0e-8, 9.0e-8)},
+    {aCylinder, 1.0e-7, gp_Pnt(0.0, 5.0, 10.0005), gp_Pnt(0.0, -5.0 + 9.0e-8, 9.0e-8)}};
+  for (const Case& aCase : aCases)
+  {
+    BRepClass3d_SolidClassifier aFresh(aCase.Solid);
+    aFresh.Perform(aCase.Point, aCase.Tolerance);
+
+    BRepClass3d_SolidClassifier aReused(aCase.Solid);
+    aReused.Perform(aCase.Earlier, aCase.Tolerance);
+    aReused.Perform(aCase.Point, aCase.Tolerance);
+    EXPECT_EQ(aReused.State(), aFresh.State());
+  }
+}
