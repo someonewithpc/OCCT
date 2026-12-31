@@ -31,6 +31,7 @@
 #include <Adaptor3d_HSurfaceTool.hxx>
 #include <Bnd_BoundSortBox.hxx>
 #include <Bnd_Box.hxx>
+#include <BndLib_AddSurface.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepTopAdaptor_TopolTool.hxx>
 #include <Geom_Line.hxx>
@@ -50,6 +51,9 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <GeomAPI_ProjectPointOnCurve.hxx>
+
+#include <algorithm>
+#include <cmath>
 
 IMPLEMENT_STANDARD_RTTIEXT(IntCurvesFace_Intersector, Standard_Transient)
 
@@ -231,6 +235,18 @@ IntCurvesFace_Intersector::IntCurvesFace_Intersector(const TopoDS_Face& Face,
       myPolyhedron.reset(
         new IntCurveSurface_ThePolyhedronOfHInter(Hsurface, nbsu, nbsv, U0, V0, U1, V1));
     }
+  }
+  else if (SurfaceType != GeomAbs_Torus) // BndLib_AddSurface can miss a part of a torus patch
+  {
+    // IntCurveSurface_HInter keeps points up to 1.e-8 beyond the UV bounds
+    constexpr double aUVGap = Precision::Confusion();
+    BndLib_AddSurface::Add(*Hsurface,
+                           Hsurface->FirstUParameter() - aUVGap,
+                           Hsurface->LastUParameter() + aUVGap,
+                           Hsurface->FirstVParameter() - aUVGap,
+                           Hsurface->LastVParameter() + aUVGap,
+                           Precision::Confusion(),
+                           mySurfaceBox);
   }
   myReady = true;
 }
@@ -565,6 +581,49 @@ Bnd_Box IntCurvesFace_Intersector::Bounding() const
     return B;
   }
 }
+
+//=================================================================================================
+
+bool IntCurvesFace_Intersector::IsOut(const gp_Lin& theLine,
+                                      const double  thePInf,
+                                      const double  thePSup,
+                                      const double  theTol) const
+{
+  if (mySurfaceBox.IsVoid() || mySurfaceBox.IsOpen())
+  {
+    return false;
+  }
+
+  // Slab test (Kay and Kajiya 1986). The gap covers its rounding errors
+  const Bnd_Box::Limits aLimits = mySurfaceBox.Get();
+  const double          aMin[3] = {aLimits.Xmin, aLimits.Ymin, aLimits.Zmin};
+  const double          aMax[3] = {aLimits.Xmax, aLimits.Ymax, aLimits.Zmax};
+  const double          aGap    = theTol + Precision::Confusion()
+                      + 1.0e-9 * ((aMax[0] - aMin[0]) + (aMax[1] - aMin[1]) + (aMax[2] - aMin[2]));
+  double aFirst = -RealLast();
+  double aLast  = RealLast();
+  for (int i = 0; i < 3; ++i)
+  {
+    const double aLow   = aMin[i] - aGap - theLine.Location().Coord(i + 1);
+    const double aHigh  = aMax[i] + aGap - theLine.Location().Coord(i + 1);
+    const double aSlope = theLine.Direction().Coord(i + 1);
+    if (std::abs(aSlope) < 1.0e-12)
+    {
+      if (aLow > 0.0 || aHigh < 0.0)
+      {
+        return true;
+      }
+      continue;
+    }
+    const auto [aNear, aFar] = std::minmax({aLow / aSlope, aHigh / aSlope});
+    aFirst                   = std::max(aFirst, aNear);
+    aLast                    = std::min(aLast, aFar);
+  }
+  const double aParGap = aGap + 1.0e-9 * std::abs(aFirst);
+  return aFirst > std::min(aLast, thePSup) + aParGap || aLast < thePInf - aParGap;
+}
+
+//=================================================================================================
 
 TopAbs_State IntCurvesFace_Intersector::ClassifyUVPoint(const gp_Pnt2d& thePuv) const
 {

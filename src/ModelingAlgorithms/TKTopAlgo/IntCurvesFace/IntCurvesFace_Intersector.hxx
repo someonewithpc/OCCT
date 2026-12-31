@@ -19,6 +19,7 @@
 
 #include <Adaptor3d_Curve.hxx>
 #include <Bnd_BoundSortBox.hxx>
+#include <Bnd_Box.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <IntCurveSurface_IntersectionPoint.hxx>
 #include <NCollection_Sequence.hxx>
@@ -129,6 +130,15 @@ public:
 
   Standard_EXPORT Bnd_Box Bounding() const;
 
+  //! Returns true if the surface within its UV bounds stays farther than theTol from the part
+  //! of theLine between thePInf and thePSup, because its box does.
+  //! Always returns false for surfaces other than planes, cylinders, cones and spheres, and for
+  //! unbounded ones.
+  Standard_EXPORT bool IsOut(const gp_Lin& theLine,
+                             const double  thePInf,
+                             const double  thePSup,
+                             const double  theTol) const;
+
   //! Sets the boundary tolerance flag
   Standard_EXPORT void SetUseBoundToler(bool UseBToler);
 
@@ -154,6 +164,7 @@ private:
   TopoDS_Face                                             face;
   std::unique_ptr<IntCurveSurface_ThePolyhedronOfHInter>  myPolyhedron;
   std::unique_ptr<Bnd_BoundSortBox>                       myBndBounding;
+  Bnd_Box                                                 mySurfaceBox;
   bool                                                    myUseBoundTol;
   bool myIsParallel; // Curve is "parallel" face surface
                      // This case is recognized only for some pairs

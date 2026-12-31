@@ -336,6 +336,12 @@ void BRepClass3d_SClassifier::Perform(BRepClass3d_SolidExplorer& SolidExplorer,
             double addW = std::max(10 * Tol, 0.01 * Par);
             double AddW = addW;
 
+            // Intersections behind the nearest one found so far don't change the state
+            if (Intersector3d.IsOut(L, -AddW, std::min(Par * 10, std::abs(parmin)), Tol))
+            {
+              continue;
+            }
+
             Bnd_Box aBoxF = Intersector3d.Bounding();
 
             // The box must be finite in order to correctly prolong the segment to its bounds.
