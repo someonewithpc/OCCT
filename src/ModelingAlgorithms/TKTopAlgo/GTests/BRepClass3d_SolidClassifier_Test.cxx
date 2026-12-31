@@ -18,12 +18,14 @@
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepTopAdaptor_FClass2d.hxx>
 #include <GeomAbs_CurveType.hxx>
 #include <Geom_Surface.hxx>
 #include <gp_Pnt.hxx>
+#include <MathUtils_BullardGenerator.hxx>
 #include <Precision.hxx>
 #include <TopAbs_State.hxx>
 #include <TopExp_Explorer.hxx>
@@ -46,6 +48,7 @@
 #include <gp_Vec.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_LinearVector.hxx>
+#include <NCollection_List.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Wire.hxx>
@@ -638,5 +641,60 @@ TEST(BRepClass3d_SolidClassifierTest, LineInsideEdgeTolerance_MaterialPointsStay
       aClassifier.Perform(aCavityPoint, 0.0);
       EXPECT_EQ(aClassifier.State(), TopAbs_OUT);
     }
+  }
+}
+
+//==================================================================================================
+
+// Most faces of the plate are out of reach of the line through a point
+TEST(BRepClass3d_SolidClassifierTest, PlateWithHoles_StatesFollowGeometry)
+{
+  NCollection_List<TopoDS_Shape> aTools;
+  for (int i = 0; i < 25; ++i)
+  {
+    const gp_Ax2 anAxes(gp_Pnt(10.0 + 20.0 * (i % 5), 10.0 + 20.0 * (i / 5), -1.0),
+                        gp_Dir(0.0, 0.0, 1.0));
+    // Every other hole is conical, with its tip in the plate
+    aTools.Append(i % 2 == 0 ? BRepPrimAPI_MakeCylinder(anAxes, 5.0, 12.0).Shape()
+                             : BRepPrimAPI_MakeCone(anAxes, 5.0, 0.0, 9.0).Shape());
+  }
+  NCollection_List<TopoDS_Shape> anArguments;
+  anArguments.Append(BRepPrimAPI_MakeBox(100.0, 100.0, 10.0).Shape());
+  BRepAlgoAPI_Cut aCut;
+  aCut.SetArguments(anArguments);
+  aCut.SetTools(aTools);
+  aCut.Build();
+  ASSERT_TRUE(aCut.IsDone());
+
+  gp_Trsf aTurn;
+  aTurn.SetRotation(gp_Ax1(gp_Pnt(3.0, 4.0, 5.0), gp_Dir(1.0, 2.0, 3.0)), 0.7);
+  for (const gp_Trsf& aTrsf : {gp_Trsf(), aTurn})
+  {
+    BRepClass3d_SolidClassifier aClassifier(aCut.Shape().Moved(TopLoc_Location(aTrsf)));
+    const auto                  aState = [&](const gp_Pnt& thePoint, const double theTol) {
+      aClassifier.Perform(thePoint.Transformed(aTrsf), theTol);
+      return aClassifier.State();
+    };
+    MathUtils_BullardGenerator aRandom;
+    for (int i = 0; i < 1000; ++i)
+    {
+      const gp_Pnt aPoint(120.0 * aRandom.NextReal() - 10.0,
+                          120.0 * aRandom.NextReal() - 10.0,
+                          14.0 * aRandom.NextReal() - 2.0);
+      const bool   isInBox = aPoint.X() > 0.0 && aPoint.X() < 100.0 && aPoint.Y() > 0.0
+                           && aPoint.Y() < 100.0 && aPoint.Z() > 0.0 && aPoint.Z() < 10.0;
+      const int    aColumn = static_cast<int>(std::floor(aPoint.X() / 20.0));
+      const int    aRow    = static_cast<int>(std::floor(aPoint.Y() / 20.0));
+      const double aRadius = (aColumn + 5 * aRow) % 2 == 0 ? 5.0 : 5.0 * (8.0 - aPoint.Z()) / 9.0;
+      const bool   isInHole =
+        std::hypot(aPoint.X() - 10.0 - 20.0 * aColumn, aPoint.Y() - 10.0 - 20.0 * aRow) < aRadius;
+      EXPECT_EQ(aState(aPoint, Precision::Confusion()),
+                isInBox && !isInHole ? TopAbs_IN : TopAbs_OUT)
+        << "Point (" << aPoint.X() << "," << aPoint.Y() << "," << aPoint.Z() << ")";
+    }
+    // On the top, at the tip of a conical hole and on a side
+    EXPECT_EQ(aState(gp_Pnt(20.0, 21.0, 10.0), Precision::Confusion()), TopAbs_ON);
+    EXPECT_EQ(aState(gp_Pnt(30.0, 10.0, 8.0), 1.0e-6), TopAbs_ON);
+    EXPECT_EQ(aState(gp_Pnt(0.0, 21.0, 4.0), Precision::Confusion()), TopAbs_ON);
   }
 }
