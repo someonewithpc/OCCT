@@ -143,7 +143,10 @@ private:
   BRepTopAdaptor_TopolTool& topolTool() const;
 
 private:
+  // A BRepTopAdaptor_TopolTool keeps the tolerance of its first Classify(), and Perform() and
+  // ClassifyUVPoint() use different ones
   mutable occ::handle<BRepTopAdaptor_TopolTool>           myTopolTool;
+  mutable occ::handle<BRepTopAdaptor_TopolTool>           myPointTopolTool;
   occ::handle<BRepAdaptor_Surface>                        Hsurface;
   double                                                  Tol;
   NCollection_Sequence<IntCurveSurface_IntersectionPoint> SeqPnt;

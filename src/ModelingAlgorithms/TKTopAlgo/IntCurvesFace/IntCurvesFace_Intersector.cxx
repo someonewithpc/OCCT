@@ -568,7 +568,11 @@ Bnd_Box IntCurvesFace_Intersector::Bounding() const
 
 TopAbs_State IntCurvesFace_Intersector::ClassifyUVPoint(const gp_Pnt2d& thePuv) const
 {
-  return topolTool().Classify(thePuv, Precision::Confusion());
+  if (myPointTopolTool.IsNull())
+  {
+    myPointTopolTool = new BRepTopAdaptor_TopolTool(Hsurface);
+  }
+  return myPointTopolTool->Classify(thePuv, Precision::Confusion());
 }
 
 BRepTopAdaptor_TopolTool& IntCurvesFace_Intersector::topolTool() const
@@ -582,6 +586,10 @@ BRepTopAdaptor_TopolTool& IntCurvesFace_Intersector::topolTool() const
 
 void IntCurvesFace_Intersector::SetUseBoundToler(bool UseBToler)
 {
+  if (myUseBoundTol != UseBToler)
+  {
+    myTopolTool.Nullify();
+  }
   myUseBoundTol = UseBToler;
 }
 
