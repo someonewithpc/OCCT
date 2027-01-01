@@ -73,6 +73,7 @@ set(OCCT_BRepMesh_FILES
   BRepMesh_ModelPreProcessor.hxx
   BRepMesh_NURBSRangeSplitter.cxx
   BRepMesh_NURBSRangeSplitter.hxx
+  BRepMesh_NodeGrid.hxx
   BRepMesh_NodeInsertionMeshAlgo.hxx
   BRepMesh_OrientedEdge.hxx
   BRepMesh_PairOfIndex.hxx
@@ -96,7 +97,6 @@ set(OCCT_BRepMesh_FILES
   BRepMesh_VertexTool.hxx
   BRepMesh_CustomBaseMeshAlgo.hxx
   BRepMesh_CustomBaseMeshAlgo.cxx
-  BRepMesh_CustomDelaunayBaseMeshAlgo.hxx
   delabella.pxx
   delabella.cpp
   BRepMesh_DelabellaBaseMeshAlgo.hxx

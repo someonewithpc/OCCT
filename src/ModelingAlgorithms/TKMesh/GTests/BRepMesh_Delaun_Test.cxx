@@ -15,6 +15,7 @@
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepMesh_CircleTool.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
@@ -22,7 +23,6 @@
 #include <gp_Vec.hxx>
 #include <BRepMesh_Delaun.hxx>
 #include <BRepMesh_MeshTool.hxx>
-#include <BRepMesh_CircleTool.hxx>
 #include <BRepMesh_DataStructureOfDelaun.hxx>
 #include <BRepMesh_Edge.hxx>
 #include <BRepMesh_Triangle.hxx>
@@ -47,7 +47,10 @@
 #include <gp_XY.hxx>
 
 #include <cmath>
+#include <cstdlib>
 #include <gtest/gtest.h>
+
+#include <algorithm>
 
 namespace
 {
@@ -91,7 +94,7 @@ FrontierLoopsMesh meshFrontierLoops(const NCollection_Array1<gp_XY>* const theLo
     }
   }
 
-  BRepMesh_Delaun aTriangulator(aMesh, aVertices, 4, 4);
+  BRepMesh_Delaun aTriangulator(aMesh, aVertices);
   for (const int aLink : aLinks)
   {
     aResult.IsFrontierMet =
@@ -112,7 +115,7 @@ FrontierLoopsMesh meshFrontierLoops(const NCollection_Array1<gp_XY>* const theLo
 }
 } // namespace
 
-TEST(BRepMesh_DelaunTest, CircleSearchIgnoresDeletedVertices)
+TEST(BRepMesh_DelaunTest, NodesAreInsertedDespiteDeletedVertices)
 {
   for (const gp_XY& aDeletedPoint :
        {gp_XY(-100.0, -100.0), gp_XY(-100.0, 100.0), gp_XY(100.0, -100.0), gp_XY(100.0, 100.0)})
@@ -131,22 +134,19 @@ TEST(BRepMesh_DelaunTest, CircleSearchIgnoresDeletedVertices)
       aEdges[i]         = std::abs(anEdge);
       anOrientations[i] = anEdge > 0;
     }
-    const int aTriangle =
-      aStructure->AddElement(BRepMesh_Triangle(aEdges, anOrientations, BRepMesh_Free));
+    aStructure->AddElement(BRepMesh_Triangle(aEdges, anOrientations, BRepMesh_Free));
     const int aDeletedNode = aStructure->AddNode(BRepMesh_Vertex(aDeletedPoint, 0, BRepMesh_Free));
     aStructure->RemoveNode(aDeletedNode);
     ASSERT_EQ(aStructure->GetNode(aDeletedNode).Movability(), BRepMesh_Deleted);
 
-    BRepMesh_Delaun                 aMesher(aStructure, 10, 10, true);
-    BRepMesh_CircleTool&            aCircles = const_cast<BRepMesh_CircleTool&>(aMesher.Circles());
-    const IMeshData::ListOfInteger& anInside = aCircles.Select(gp_XY(0.25, 0.25));
-    ASSERT_EQ(anInside.Size(), 1u);
-    EXPECT_EQ(anInside.First(), aTriangle);
-    for (const gp_XY& anOutside :
-         {gp_XY(-0.2, 0.5), gp_XY(1.2, 0.5), gp_XY(0.5, -0.2), gp_XY(0.5, 1.2)})
-    {
-      EXPECT_TRUE(aCircles.Select(anOutside).IsEmpty());
-    }
+    BRepMesh_Delaun            aMesher(aStructure);
+    IMeshData::VectorOfInteger aNewNodes;
+    aNewNodes.Append(aStructure->AddNode(BRepMesh_Vertex(0.25, 0.25, BRepMesh_Free)));
+    aNewNodes.Append(aStructure->AddNode(BRepMesh_Vertex(0.9, 0.9, BRepMesh_Free)));
+    aMesher.AddVertices(aNewNodes);
+    EXPECT_EQ(aStructure->ElementsOfDomain().Extent(), 3);
+    EXPECT_EQ(aStructure->LinksConnectedTo(aNewNodes(0)).Extent(), 3);
+    EXPECT_TRUE(aStructure->LinksConnectedTo(aNewNodes(1)).IsEmpty());
   }
 }
 
@@ -171,7 +171,7 @@ TEST(BRepMesh_DelaunTest, ContainsUsesEdgeToleranceForRefinementNodes)
     }
     const int aTriangle =
       aStructure->AddElement(BRepMesh_Triangle(aEdges, anOrientations, BRepMesh_Free));
-    BRepMesh_Delaun  aMesher(aStructure, 2, 2, true);
+    BRepMesh_Delaun  aMesher(aStructure);
     int              anEdgeOn     = 0;
     constexpr double aSqTolerance = 1.e-20;
     for (double anOffset : {-1.e-12, 0.0, 1.e-12})
@@ -451,7 +451,7 @@ TEST(BRepMesh_DelaunTest, InteriorPointNearLongFrontierIsInserted)
     }
     const int aTriangle =
       aStructure->AddElement(BRepMesh_Triangle(aEdges, anOrientations, BRepMesh_Free));
-    BRepMesh_Delaun aMesher(aStructure, 2, 2, true);
+    BRepMesh_Delaun aMesher(aStructure);
     // The centroid height is one third of the triangle height aScale / 4.
     const BRepMesh_Vertex aPoint(.5 * aScale, aScale / 12., BRepMesh_Free);
     double                aTolU, aTolV;
@@ -504,7 +504,7 @@ TEST(BRepMesh_DelaunTest, SharedEdgeAndBoundaryInsertionKeepConstraints)
       BRepMesh_Triangle(aTriangle1Edges, aTriangle1Orientations, BRepMesh_Free));
     aStructure->AddElement(
       BRepMesh_Triangle(aTriangle2Edges, aTriangle2Orientations, BRepMesh_Free));
-    BRepMesh_Delaun aMesher(aStructure, 2, 2, true);
+    BRepMesh_Delaun aMesher(aStructure);
     const gp_XY     aParameter(.5, aCase == 1 ? 0. : (aCase == 2 ? -.5 : .5));
     const int       aPoint = aStructure->AddNode(BRepMesh_Vertex(aParameter, 0, BRepMesh_Free));
     NCollection_Shared<NCollection_DynamicArray<int>> aVertices;
@@ -624,7 +624,7 @@ TEST(BRepMesh_DelaunTest, RefinementKeepsInteriorTrianglesConnected)
           aStructure->AddLink(
             BRepMesh_Edge(aLinks[aLinkIndex][0], aLinks[aLinkIndex][1], BRepMesh_Frontier));
         }
-        BRepMesh_Delaun   aMesher(aStructure, aVertices, 2, 3);
+        BRepMesh_Delaun   aMesher(aStructure, aVertices);
         BRepMesh_MeshTool aCleaner(aStructure);
         aCleaner.EraseFreeLinks();
         size_t                     anOffset          = 0;
@@ -717,7 +717,7 @@ TEST(BRepMesh_DelaunTest, AdjacentCollinearFrontiersKeepTheirVertices)
         const int anIndex = isReverseOrder ? 4 - i : i;
         aStructure->AddLink(BRepMesh_Edge(anIndex + 1, (anIndex + 1) % 5 + 1, BRepMesh_Frontier));
       }
-      BRepMesh_Delaun   aMesher(aStructure, aVertices, 2, 2);
+      BRepMesh_Delaun   aMesher(aStructure, aVertices);
       BRepMesh_MeshTool aCleaner(aStructure);
       aCleaner.EraseFreeLinks();
       EXPECT_FALSE(aStructure->ElementsOfDomain().IsEmpty());
@@ -792,4 +792,134 @@ TEST(BRepMesh_DelaunTest, HoleWithFreeChords_RemovesTrianglesInsideHole)
   EXPECT_TRUE(aMesh.IsOriented);
   // Triangle areas sum to the polygon area up to rounding.
   EXPECT_NEAR(aMesh.MeshArea, aMesh.PolygonArea, 1.0e-12 * aMesh.PolygonArea);
+}
+
+TEST(BRepMesh_DelaunTest, TrianglesAroundFindsAllCirclesAtPoint)
+{
+  // A lattice has many nodes on common circles, the random nodes between have few
+  std::srand(20270101);
+  const auto aRandom = [](const double theMin, const double theMax) {
+    return theMin + (theMax - theMin) * std::rand() / RAND_MAX;
+  };
+  const occ::handle<BRepMesh_DataStructureOfDelaun> aMesh =
+    new BRepMesh_DataStructureOfDelaun(new NCollection_IncAllocator);
+  aMesh->Data()->SetTolerance(Precision::PConfusion());
+  IMeshData::VectorOfInteger aNodes;
+  for (int i = 0; i < 225; ++i)
+  {
+    aNodes.Append(aMesh->AddNode(BRepMesh_Vertex(i % 15, i / 15, BRepMesh_Free)));
+  }
+  BRepMesh_Delaun aMesher(aMesh, aNodes);
+  const int       aNbTriangles = aMesh->ElementsOfDomain().Extent();
+
+  IMeshData::VectorOfInteger aNewNodes;
+  for (int i = 0; i < 100; ++i)
+  {
+    aNewNodes.Append(
+      aMesh->AddNode(BRepMesh_Vertex(aRandom(1.0, 13.0), aRandom(1.0, 13.0), BRepMesh_Free)));
+  }
+  aMesher.AddVertices(aNewNodes);
+  EXPECT_EQ(aMesh->ElementsOfDomain().Extent(), aNbTriangles + 2 * 100);
+
+  NCollection_LinearVector<int> aTriangles;
+  for (int i = 0; i < 300; ++i)
+  {
+    const BRepMesh_Vertex aPoint(aRandom(4.0, 10.0), aRandom(4.0, 10.0), BRepMesh_Free);
+    int                   aHolder = 0;
+    int                   anEdgeOn;
+    for (const int aTriangle : aMesh->ElementsOfDomain())
+    {
+      if (aMesher.Contains(aTriangle, aPoint, Precision::SquarePConfusion(), anEdgeOn))
+      {
+        aHolder = aTriangle;
+      }
+    }
+    ASSERT_NE(aHolder, 0);
+
+    aMesher.TrianglesAround(aHolder, aPoint.Coord(), aTriangles);
+    NCollection_LinearVector<int> anExpected;
+    for (const int aTriangle : aMesh->ElementsOfDomain())
+    {
+      int aCorners[3];
+      aMesh->ElementNodes(aMesh->GetElement(aTriangle), aCorners);
+      gp_XY  aCenter;
+      double aRadius;
+      ASSERT_TRUE(BRepMesh_CircleTool::MakeCircle(aMesh->GetNode(aCorners[0]).Coord(),
+                                                  aMesh->GetNode(aCorners[1]).Coord(),
+                                                  aMesh->GetNode(aCorners[2]).Coord(),
+                                                  aCenter,
+                                                  aRadius));
+      if ((aPoint.Coord() - aCenter).Modulus() <= aRadius)
+      {
+        anExpected.Append(aTriangle);
+      }
+    }
+    std::sort(aTriangles.begin(), aTriangles.end());
+    std::sort(anExpected.begin(), anExpected.end());
+    EXPECT_TRUE(
+      std::equal(aTriangles.begin(), aTriangles.end(), anExpected.begin(), anExpected.end()));
+  }
+}
+
+TEST(BRepMesh_DelaunTest, NodesAreInsertedAcrossGaps)
+{
+  // Comb with long teeth. A straight way from one tooth to the next crosses a gap
+  const int aNbTeeth = 12;
+
+  NCollection_LinearVector<gp_XY> aLoop;
+  aLoop.Append(gp_XY(0.0, -1.0));
+  aLoop.Append(gp_XY(2.0 * aNbTeeth - 1.0, -1.0));
+  for (int aTooth = aNbTeeth - 1; aTooth >= 0; --aTooth)
+  {
+    aLoop.Append(gp_XY(2.0 * aTooth + 1.0, 20.0));
+    aLoop.Append(gp_XY(2.0 * aTooth, 20.0));
+    if (aTooth > 0)
+    {
+      aLoop.Append(gp_XY(2.0 * aTooth, 0.0));
+      aLoop.Append(gp_XY(2.0 * aTooth - 1.0, 0.0));
+    }
+  }
+
+  const occ::handle<BRepMesh_DataStructureOfDelaun> aMesh =
+    new BRepMesh_DataStructureOfDelaun(new NCollection_IncAllocator);
+  aMesh->Data()->SetTolerance(Precision::PConfusion());
+  IMeshData::VectorOfInteger aVertices;
+  for (const gp_XY& aPoint : aLoop)
+  {
+    aVertices.Append(aMesh->AddNode(BRepMesh_Vertex(aPoint, 0, BRepMesh_Frontier)));
+  }
+  const int aNbFrontier = aVertices.Length();
+  for (int i = 0; i < aNbFrontier; ++i)
+  {
+    aMesh->AddLink(
+      BRepMesh_Edge(aVertices(i), aVertices((i + 1) % aNbFrontier), BRepMesh_Frontier));
+  }
+  BRepMesh_Delaun aMesher(aMesh, aVertices);
+  ASSERT_EQ(aMesh->ElementsOfDomain().Extent(), aNbFrontier - 2);
+
+  // Nodes in the gaps belong to no triangle and are left out
+  IMeshData::VectorOfInteger aNewNodes;
+  IMeshData::VectorOfInteger anInnerNodes;
+  for (int aTooth = 0; aTooth < aNbTeeth; ++aTooth)
+  {
+    for (int i = 1; i < 20; ++i)
+    {
+      const double aX = 2.0 * aTooth + 0.3 + 0.02 * i;
+      const double aY = i + 0.01 * aTooth;
+      anInnerNodes.Append(aMesh->AddNode(BRepMesh_Vertex(aX, aY, BRepMesh_Free)));
+      aNewNodes.Append(anInnerNodes.Last());
+      if (aTooth + 1 < aNbTeeth && i % 4 == 0)
+      {
+        aNewNodes.Append(aMesh->AddNode(BRepMesh_Vertex(aX + 1.0, aY, BRepMesh_Free)));
+      }
+    }
+  }
+  aMesher.AddVertices(aNewNodes);
+
+  // Each inner node adds two triangles
+  EXPECT_EQ(aMesh->ElementsOfDomain().Extent(), aNbFrontier - 2 + 2 * anInnerNodes.Length());
+  for (const int aNode : anInnerNodes)
+  {
+    EXPECT_FALSE(aMesh->LinksConnectedTo(aNode).IsEmpty());
+  }
 }

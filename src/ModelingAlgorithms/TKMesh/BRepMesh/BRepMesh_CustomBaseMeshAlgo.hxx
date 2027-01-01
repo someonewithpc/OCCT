@@ -44,8 +44,7 @@ protected:
 
     buildBaseTriangulation();
 
-    std::pair<int, int> aCellsCount = this->getCellsCount(aStructure->NbNodes());
-    BRepMesh_Delaun     aMesher(aStructure, aCellsCount.first, aCellsCount.second, false);
+    BRepMesh_Delaun aMesher(aStructure);
 
     const int  aNewNodesNb = aStructure->NbNodes();
     const bool isRemoveAux = aNewNodesNb > aNodesNb;

@@ -17,7 +17,8 @@
 #include <Standard.hxx>
 #include <Standard_DefineAlloc.hxx>
 #include <Standard_Macro.hxx>
-#include <BRepMesh_CircleTool.hxx>
+#include <Bnd_Box2d.hxx>
+#include <BRepMesh_NodeGrid.hxx>
 #include <BRepMesh_Triangle.hxx>
 #include <BRepMesh_Edge.hxx>
 #include <IMeshData_Types.hxx>
@@ -25,7 +26,6 @@
 #include <BRepMesh_GeomTool.hxx>
 #include <Message_ProgressRange.hxx>
 
-class Bnd_Box2d;
 class BRepMesh_Vertex;
 
 //! Compute the Delaunay's triangulation with the algorithm of Watson.
@@ -35,10 +35,8 @@ public:
   DEFINE_STANDARD_ALLOC
 
   //! Creates instance of triangulator, but do not run the algorithm automatically.
-  Standard_EXPORT BRepMesh_Delaun(const occ::handle<BRepMesh_DataStructureOfDelaun>& theOldMesh,
-                                  const int                                          theCellsCountU,
-                                  const int                                          theCellsCountV,
-                                  const bool                                         isFillCircles);
+  Standard_EXPORT explicit BRepMesh_Delaun(
+    const occ::handle<BRepMesh_DataStructureOfDelaun>& theOldMesh);
 
   //! Creates the triangulation with an empty Mesh data structure.
   Standard_EXPORT BRepMesh_Delaun(IMeshData::Array1OfVertexOfDelaun& theVertices);
@@ -51,17 +49,8 @@ public:
   Standard_EXPORT BRepMesh_Delaun(const occ::handle<BRepMesh_DataStructureOfDelaun>& theOldMesh,
                                   IMeshData::VectorOfInteger& theVertexIndices);
 
-  //! Creates the triangulation with an existant Mesh data structure.
-  Standard_EXPORT BRepMesh_Delaun(const occ::handle<BRepMesh_DataStructureOfDelaun>& theOldMesh,
-                                  IMeshData::VectorOfInteger& theVertexIndices,
-                                  const int                   theCellsCountU,
-                                  const int                   theCellsCountV);
-
   //! Initializes the triangulation with an array of vertices.
   Standard_EXPORT void Init(IMeshData::Array1OfVertexOfDelaun& theVertices);
-
-  //! Forces initialization of circles cell filter using working structure.
-  Standard_EXPORT void InitCirclesTool(const int theCellsCountU, const int theCellsCountV);
 
   //! Removes a vertex from the triangulation.
   Standard_EXPORT void RemoveVertex(const BRepMesh_Vertex& theVertex);
@@ -110,8 +99,14 @@ public:
     return myMeshData->GetElement(theIndex);
   }
 
-  //! Returns tool used to build mesh consistent to Delaunay criteria.
-  const BRepMesh_CircleTool& Circles() const { return myCircles; }
+  //! Collects the triangles whose circumcircle holds the given point and that connect to
+  //! the given triangle through such triangles
+  //! @param[in] theTriangleId triangle to start from
+  //! @param[in] thePoint point to check
+  //! @param[out] theTriangles found triangles
+  Standard_EXPORT void TrianglesAround(const int                      theTriangleId,
+                                       const gp_XY&                   thePoint,
+                                       NCollection_LinearVector<int>& theTriangles) const;
 
   //! Test is the given triangle contains the given vertex.
   //! @param theSqTolerance square tolerance to check closeness to some edge
@@ -143,8 +138,27 @@ private:
 
   typedef NCollection_DataMap<int, IMeshData::MapOfInteger> DataMapOfMap;
 
-  //! Performs initialization of circles cell filter tool.
-  void initCirclesTool(const Bnd_Box2d& theBox, const int theCellsCountU, const int theCellsCountV);
+  //! Returns true if the circumcircle of the triangle holds the given point
+  bool isShot(const int theTriangleId, const gp_XY& thePoint) const;
+
+  //! Returns the triangle on the other side of the edge, 0 if there is none
+  int neighbour(const int theEdgeId, const int theTriangleId) const;
+
+  //! Returns a triangle at the given node, 0 if there is none
+  int triangleAtNode(const int theNodeId) const;
+
+  //! Checks that the point is in the triangle or on its border, without a tolerance
+  bool isInside(const int theTriangleId, const gp_XY& thePoint) const;
+
+  //! Walks from the given triangle towards the point
+  //! @return triangle holding the point, or 0 if a gap in the mesh stops the walk
+  int walk(const int theTriangleId, const gp_XY& thePoint) const;
+
+  //! Returns the triangle that holds the point, 0 if there is none
+  int findTriangle(const gp_XY& thePoint);
+
+  //! Fills the node grid with the nodes used by the mesh
+  void fillNodeGrid();
 
   //! Add bounding box for edge defined by start & end point to
   //! the given vector of bounding boxes for triangulation edges.
@@ -158,9 +172,7 @@ private:
   Handle(IMeshData::MapOfInteger) getEdgesByType(const BRepMesh_DegreeOfFreedom theEdgeType) const;
 
   //! Run triangulation procedure.
-  void perform(IMeshData::VectorOfInteger& theVertexIndices,
-               const int                   theCellsCountU = -1,
-               const int                   theCellsCountV = -1);
+  void perform(IMeshData::VectorOfInteger& theVertexIndices);
 
   //! Build the super mesh.
   void superMesh(const Bnd_Box2d& theBox);
@@ -348,10 +360,10 @@ private:
 
 private:
   occ::handle<BRepMesh_DataStructureOfDelaun> myMeshData;
-  BRepMesh_CircleTool                         myCircles;
   IMeshData::VectorOfInteger                  mySupVert;
-  bool                                        myInitCircles;
   BRepMesh_Triangle                           mySupTrian;
+  BRepMesh_NodeGrid                           myNodeGrid;
+  int                                         myNbMisses = 0; //!< Nodes no triangle held.
 };
 
 #endif

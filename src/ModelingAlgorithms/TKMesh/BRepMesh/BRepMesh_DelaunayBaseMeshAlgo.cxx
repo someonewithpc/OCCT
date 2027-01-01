@@ -49,9 +49,8 @@ void BRepMesh_DelaunayBaseMeshAlgo::generateMesh(const Message_ProgressRange& th
     aVerticesOrder.Append(i);
   }
 
-  std::pair<int, int> aCellsCount = getCellsCount(aVerticesOrder.Length());
-  BRepMesh_Delaun     aMesher(aStructure, aVerticesOrder, aCellsCount.first, aCellsCount.second);
-  BRepMesh_MeshTool   aCleaner(aStructure);
+  BRepMesh_Delaun   aMesher(aStructure, aVerticesOrder);
+  BRepMesh_MeshTool aCleaner(aStructure);
   aCleaner.EraseFreeLinks();
 
   if (!theRange.More())

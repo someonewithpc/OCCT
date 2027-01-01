@@ -43,7 +43,8 @@ public:
       : myMaxSqDeflection(-1.),
         mySqMinSize(-1.),
         myIsAllDegenerated(false),
-        myCircles(nullptr)
+        myMesher(nullptr),
+        myTriangleId(0)
   {
   }
 
@@ -79,12 +80,6 @@ protected:
   virtual void optimizeMesh(BRepMesh_Delaun& theMesher, const Message_ProgressRange& theRange)
   {
     myNormals.Clear(false);
-    // Keep roughly one surface node per grid cell.
-    const auto [aCellsU, aCellsV] = this->getCellsCount(this->getStructure()->NbNodes());
-    const double aGridScale       = std::sqrt(static_cast<double>(this->getStructure()->NbNodes())
-                                        / (static_cast<double>(aCellsU) * aCellsV));
-    theMesher.InitCirclesTool(std::max(aCellsU, static_cast<int>(std::ceil(aCellsU * aGridScale))),
-                              std::max(aCellsV, static_cast<int>(std::ceil(aCellsV * aGridScale))));
     occ::handle<NCollection_IncAllocator> aTmpAlloc =
       new NCollection_IncAllocator(IMeshData::MEMORY_BLOCK_SIZE_HUGE);
 
@@ -92,7 +87,7 @@ protected:
     myCouplesMap =
       new IMeshData::MapOfOrientedEdges(3 * this->getStructure()->ElementsOfDomain().Extent(),
                                         aTmpAlloc);
-    myCircles = &theMesher.Circles();
+    myMesher = &theMesher;
 
     size_t                aFirstTriangle = 1;
     bool                  isInserted     = true;
@@ -123,6 +118,7 @@ protected:
           continue;
         }
         const BRepMesh_Triangle& aTriangle = this->getStructure()->GetElement(aTriangleIt.Key());
+        myTriangleId                       = aTriangleIt.Key();
         splitTriangleGeometry(aTriangle);
       }
 
@@ -483,15 +479,14 @@ private:
   //! generation of triangles with sides smaller than MinSize.
   bool rejectByMinSize(const gp_XY& thePnt2d, const gp_Pnt& thePnt3d)
   {
-    IMeshData::MapOfInteger   aUsedNodes;
-    IMeshData::ListOfInteger& aCirclesList =
-      const_cast<BRepMesh_CircleTool&>(*myCircles)
-        .Select(this->getRangeSplitter().Scale(thePnt2d, true).XY());
+    myMesher->TrianglesAround(myTriangleId,
+                              this->getRangeSplitter().Scale(thePnt2d, true).XY(),
+                              myTrianglesAround);
 
-    IMeshData::ListOfInteger::Iterator aCircleIt(aCirclesList);
-    for (; aCircleIt.More(); aCircleIt.Next())
+    IMeshData::MapOfInteger aUsedNodes;
+    for (const int aTriangleId : myTrianglesAround)
     {
-      const BRepMesh_Triangle& aTriangle = this->getStructure()->GetElement(aCircleIt.Value());
+      const BRepMesh_Triangle& aTriangle = this->getStructure()->GetElement(aTriangleId);
 
       int aNodes[3];
       this->getStructure()->ElementNodes(aTriangle, aNodes);
@@ -521,7 +516,9 @@ private:
   bool                                   myIsAllDegenerated;
   Handle(IMeshData::MapOfOrientedEdges)  myCouplesMap;
   NCollection_LinearVector<SurfacePoint> myControlNodes; //!< Points selected for refinement.
-  const BRepMesh_CircleTool*             myCircles;
+  const BRepMesh_Delaun*                 myMesher;
+  int                                    myTriangleId; //!< Triangle being checked.
+  NCollection_LinearVector<int>          myTrianglesAround;
   NCollection_DynamicArray<std::optional<gp_Dir>>
     myNormals; //!< Surface normals by mesh node index.
 };

@@ -29,7 +29,6 @@
 #include <BRepMesh_TorusRangeSplitter.hxx>
 #include <BRepMesh_DelaunayBaseMeshAlgo.hxx>
 #include <BRepMesh_DelabellaBaseMeshAlgo.hxx>
-#include <BRepMesh_CustomDelaunayBaseMeshAlgo.hxx>
 #include <BRepMesh_DelaunayDeflectionControlMeshAlgo.hxx>
 #include <BRepMesh_BoundaryParamsRangeSplitter.hxx>
 
@@ -54,18 +53,14 @@ struct BaseMeshAlgo
 template <class RangeSplitter>
 struct NodeInsertionMeshAlgo
 {
-  typedef BRepMesh_DelaunayNodeInsertionMeshAlgo<
-    RangeSplitter,
-    BRepMesh_CustomDelaunayBaseMeshAlgo<BRepMesh_DelabellaBaseMeshAlgo>>
+  typedef BRepMesh_DelaunayNodeInsertionMeshAlgo<RangeSplitter, BRepMesh_DelabellaBaseMeshAlgo>
     Type;
 };
 
 template <class RangeSplitter>
 struct DeflectionControlMeshAlgo
 {
-  typedef BRepMesh_DelaunayDeflectionControlMeshAlgo<
-    RangeSplitter,
-    BRepMesh_CustomDelaunayBaseMeshAlgo<BRepMesh_DelabellaBaseMeshAlgo>>
+  typedef BRepMesh_DelaunayDeflectionControlMeshAlgo<RangeSplitter, BRepMesh_DelabellaBaseMeshAlgo>
     Type;
 };
 } // namespace

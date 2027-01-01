@@ -31,6 +31,7 @@
 #include <Precision.hxx>
 #include <Bnd_Box2d.hxx>
 #include <Bnd_B2.hxx>
+#include <BRepMesh_CircleTool.hxx>
 #include <BRepMesh_SelectorOfDataStructureOfDelaun.hxx>
 #include <BRepMesh_Edge.hxx>
 #include <BRepMesh_Vertex.hxx>
@@ -151,19 +152,10 @@ private:
 
 //=================================================================================================
 
-BRepMesh_Delaun::BRepMesh_Delaun(const occ::handle<BRepMesh_DataStructureOfDelaun>& theOldMesh,
-                                 const int                                          theCellsCountU,
-                                 const int                                          theCellsCountV,
-                                 const bool                                         isFillCircles)
+BRepMesh_Delaun::BRepMesh_Delaun(const occ::handle<BRepMesh_DataStructureOfDelaun>& theOldMesh)
     : myMeshData(theOldMesh),
-      myCircles(new NCollection_IncAllocator(IMeshData::MEMORY_BLOCK_SIZE_HUGE)),
-      mySupVert(3),
-      myInitCircles(false)
+      mySupVert(3)
 {
-  if (isFillCircles)
-  {
-    InitCirclesTool(theCellsCountU, theCellsCountV);
-  }
 }
 
 //=======================================================================
@@ -171,10 +163,7 @@ BRepMesh_Delaun::BRepMesh_Delaun(const occ::handle<BRepMesh_DataStructureOfDelau
 // purpose  : Creates the triangulation with an empty Mesh data structure
 //=======================================================================
 BRepMesh_Delaun::BRepMesh_Delaun(IMeshData::Array1OfVertexOfDelaun& theVertices)
-    : myCircles(theVertices.Length(),
-                new NCollection_IncAllocator(IMeshData::MEMORY_BLOCK_SIZE_HUGE)),
-      mySupVert(3),
-      myInitCircles(false)
+    : mySupVert(3)
 {
   if (theVertices.Length() > 2)
   {
@@ -192,10 +181,7 @@ BRepMesh_Delaun::BRepMesh_Delaun(IMeshData::Array1OfVertexOfDelaun& theVertices)
 BRepMesh_Delaun::BRepMesh_Delaun(const occ::handle<BRepMesh_DataStructureOfDelaun>& theOldMesh,
                                  IMeshData::Array1OfVertexOfDelaun&                 theVertices)
     : myMeshData(theOldMesh),
-      myCircles(theVertices.Length(),
-                new NCollection_IncAllocator(IMeshData::MEMORY_BLOCK_SIZE_HUGE)),
-      mySupVert(3),
-      myInitCircles(false)
+      mySupVert(3)
 {
   if (theVertices.Length() > 2)
   {
@@ -210,29 +196,9 @@ BRepMesh_Delaun::BRepMesh_Delaun(const occ::handle<BRepMesh_DataStructureOfDelau
 BRepMesh_Delaun::BRepMesh_Delaun(const occ::handle<BRepMesh_DataStructureOfDelaun>& theOldMesh,
                                  IMeshData::VectorOfInteger& theVertexIndices)
     : myMeshData(theOldMesh),
-      myCircles(theVertexIndices.Length(),
-                new NCollection_IncAllocator(IMeshData::MEMORY_BLOCK_SIZE_HUGE)),
-      mySupVert(3),
-      myInitCircles(false)
+      mySupVert(3)
 {
   perform(theVertexIndices);
-}
-
-//=======================================================================
-// function : BRepMesh_Delaun
-// purpose  : Creates the triangulation with and existent Mesh data structure
-//=======================================================================
-BRepMesh_Delaun::BRepMesh_Delaun(const occ::handle<BRepMesh_DataStructureOfDelaun>& theOldMesh,
-                                 IMeshData::VectorOfInteger& theVertexIndices,
-                                 const int                   theCellsCountU,
-                                 const int                   theCellsCountV)
-    : myMeshData(theOldMesh),
-      myCircles(theVertexIndices.Length(),
-                new NCollection_IncAllocator(IMeshData::MEMORY_BLOCK_SIZE_HUGE)),
-      mySupVert(3),
-      myInitCircles(false)
-{
-  perform(theVertexIndices, theCellsCountU, theCellsCountV);
 }
 
 //=======================================================================
@@ -254,71 +220,11 @@ void BRepMesh_Delaun::Init(IMeshData::Array1OfVertexOfDelaun& theVertices)
   perform(aVertexIndexes);
 }
 
-//=================================================================================================
-
-void BRepMesh_Delaun::InitCirclesTool(const int theCellsCountU, const int theCellsCountV)
-{
-  Bnd_Box2d aBox;
-  for (int aNodeIt = 1; aNodeIt <= myMeshData->NbNodes(); ++aNodeIt)
-  {
-    const BRepMesh_Vertex& aVertex = GetVertex(aNodeIt);
-    if (aVertex.Movability() != BRepMesh_Deleted)
-    {
-      aBox.Add(gp_Pnt2d(aVertex.Coord()));
-    }
-  }
-  aBox.Enlarge(Precision);
-
-  initCirclesTool(aBox, theCellsCountU, theCellsCountV);
-
-  IMeshData::IteratorOfMapOfInteger aTriangleIt(myMeshData->ElementsOfDomain());
-  for (; aTriangleIt.More(); aTriangleIt.Next())
-  {
-    int                      aNodesIndices[3];
-    const BRepMesh_Triangle& aTriangle = myMeshData->GetElement(aTriangleIt.Key());
-    myMeshData->ElementNodes(aTriangle, aNodesIndices);
-    myCircles.Bind(aTriangleIt.Key(),
-                   GetVertex(aNodesIndices[0]).Coord(),
-                   GetVertex(aNodesIndices[1]).Coord(),
-                   GetVertex(aNodesIndices[2]).Coord());
-  }
-}
-
-//=================================================================================================
-
-void BRepMesh_Delaun::initCirclesTool(const Bnd_Box2d& theBox,
-                                      const int        theCellsCountU,
-                                      const int        theCellsCountV)
-{
-  double aMinX, aMinY, aMaxX, aMaxY;
-  theBox.Get(aMinX, aMinY, aMaxX, aMaxY);
-  const double aDeltaX = aMaxX - aMinX;
-  const double aDeltaY = aMaxY - aMinY;
-
-  int aScaler = 2;
-  if (myMeshData->NbNodes() > 100)
-  {
-    aScaler = 5;
-  }
-  else if (myMeshData->NbNodes() > 1000)
-  {
-    aScaler = 7;
-  }
-
-  myCircles.SetMinMaxSize(gp_XY(aMinX, aMinY), gp_XY(aMaxX, aMaxY));
-  myCircles.SetCellSize(aDeltaX / std::max(theCellsCountU, aScaler),
-                        aDeltaY / std::max(theCellsCountV, aScaler));
-
-  myInitCircles = true;
-}
-
 //=======================================================================
 // function : perform
 // purpose  : Create super mesh and run triangulation procedure
 //=======================================================================
-void BRepMesh_Delaun::perform(IMeshData::VectorOfInteger& theVertexIndices,
-                              const int                   theCellsCountU /* = -1 */,
-                              const int                   theCellsCountV /* = -1 */)
+void BRepMesh_Delaun::perform(IMeshData::VectorOfInteger& theVertexIndices)
 {
   if (theVertexIndices.Length() <= 2)
   {
@@ -335,7 +241,6 @@ void BRepMesh_Delaun::perform(IMeshData::VectorOfInteger& theVertexIndices,
 
   aBox.Enlarge(Precision);
 
-  initCirclesTool(aBox, theCellsCountU, theCellsCountV);
   superMesh(aBox);
 
   ComparatorOfIndexedVertexOfDelaun aCmp(myMeshData);
@@ -392,11 +297,6 @@ void BRepMesh_Delaun::superMesh(const Bnd_Box2d& theBox)
 void BRepMesh_Delaun::deleteTriangle(const int                       theIndex,
                                      IMeshData::MapOfIntegerInteger& theLoopEdges)
 {
-  if (myInitCircles)
-  {
-    myCircles.Delete(theIndex);
-  }
-
   const BRepMesh_Triangle& aElement = GetTriangle(theIndex);
   const int (&e)[3]                 = aElement.myEdges;
   const bool (&o)[3]                = aElement.myOrientations;
@@ -616,6 +516,193 @@ void BRepMesh_Delaun::createTriangles(const int                       theVertexI
   }
 }
 
+//=================================================================================================
+
+bool BRepMesh_Delaun::isShot(const int theTriangleId, const gp_XY& thePoint) const
+{
+  int aNodes[3];
+  myMeshData->ElementNodes(GetTriangle(theTriangleId), aNodes);
+
+  // In the order createTriangles() has them, as the rounding decides for a point on the circle
+  gp_XY  aCenter;
+  double aRadius = 0.0;
+  return BRepMesh_CircleTool::MakeCircle(GetVertex(aNodes[1]).Coord(),
+                                         GetVertex(aNodes[0]).Coord(),
+                                         GetVertex(aNodes[2]).Coord(),
+                                         aCenter,
+                                         aRadius)
+         && (thePoint - aCenter).SquareModulus() - aRadius * aRadius <= Precision2;
+}
+
+//=================================================================================================
+
+int BRepMesh_Delaun::neighbour(const int theEdgeId, const int theTriangleId) const
+{
+  const BRepMesh_PairOfIndex& aPair = myMeshData->ElementsConnectedTo(theEdgeId);
+  if (aPair.Extent() < 2)
+  {
+    return 0;
+  }
+  return aPair.FirstIndex() == theTriangleId ? aPair.LastIndex() : aPair.FirstIndex();
+}
+
+//=================================================================================================
+
+int BRepMesh_Delaun::triangleAtNode(const int theNodeId) const
+{
+  for (const int aLinkId : myMeshData->LinksConnectedTo(theNodeId))
+  {
+    const BRepMesh_PairOfIndex& aPair = myMeshData->ElementsConnectedTo(aLinkId);
+    if (!aPair.IsEmpty())
+    {
+      return aPair.FirstIndex();
+    }
+  }
+  return 0;
+}
+
+//=================================================================================================
+
+void BRepMesh_Delaun::fillNodeGrid()
+{
+  Bnd_Box2d aBox;
+  for (int aNodeId = 1; aNodeId <= myMeshData->NbNodes(); ++aNodeId)
+  {
+    const BRepMesh_Vertex& aVertex = GetVertex(aNodeId);
+    if (aVertex.Movability() != BRepMesh_Deleted && !isSupVertex(aNodeId))
+    {
+      aBox.Add(gp_Pnt2d(aVertex.Coord()));
+    }
+  }
+
+  myNodeGrid.Init(aBox, myMeshData->NbNodes());
+  for (int aNodeId = 1; aNodeId <= myMeshData->NbNodes(); ++aNodeId)
+  {
+    if (!isSupVertex(aNodeId) && triangleAtNode(aNodeId) != 0)
+    {
+      myNodeGrid.Add(aNodeId, GetVertex(aNodeId).Coord());
+    }
+  }
+}
+
+//=================================================================================================
+
+bool BRepMesh_Delaun::isInside(const int theTriangleId, const gp_XY& thePoint) const
+{
+  int aNodes[3];
+  myMeshData->ElementNodes(GetTriangle(theTriangleId), aNodes);
+  const gp_XY aToFirst  = thePoint - GetVertex(aNodes[0]).Coord();
+  const gp_XY aToSecond = thePoint - GetVertex(aNodes[1]).Coord();
+  const gp_XY aToThird  = thePoint - GetVertex(aNodes[2]).Coord();
+  return (aToFirst ^ aToSecond) >= 0.0 && (aToSecond ^ aToThird) >= 0.0
+         && (aToThird ^ aToFirst) >= 0.0;
+}
+
+//=================================================================================================
+
+int BRepMesh_Delaun::walk(const int theTriangleId, const gp_XY& thePoint) const
+{
+  int aTriangleId = theTriangleId;
+  int anEntryEdge = 0;
+  // A mesh with constraints isn't Delaunay everywhere, so a walk could go round in circles
+  for (int aNbSteps = 0; aNbSteps < myMeshData->NbElements(); ++aNbSteps)
+  {
+    const BRepMesh_Triangle& aTriangle = GetTriangle(aTriangleId);
+    int                      aNodes[3];
+    myMeshData->ElementNodes(aTriangle, aNodes);
+    const gp_XY aToPoint[3] = {thePoint - GetVertex(aNodes[0]).Coord(),
+                               thePoint - GetVertex(aNodes[1]).Coord(),
+                               thePoint - GetVertex(aNodes[2]).Coord()};
+
+    bool isOutside = false;
+    int  aNext     = 0;
+    for (int i = 0; i < 3 && aNext == 0; ++i)
+    {
+      const int aSide  = (i + aNbSteps) % 3;
+      const int anEdge = aTriangle.myEdges[aSide];
+      if (anEdge != anEntryEdge && (aToPoint[aSide] ^ aToPoint[(aSide + 1) % 3]) < 0.0)
+      {
+        isOutside = true;
+        aNext     = neighbour(anEdge, aTriangleId);
+        if (aNext != 0)
+        {
+          anEntryEdge = anEdge;
+        }
+      }
+    }
+
+    if (aNext == 0)
+    {
+      return isOutside ? 0 : aTriangleId;
+    }
+    aTriangleId = aNext;
+  }
+  return 0;
+}
+
+//=================================================================================================
+
+void BRepMesh_Delaun::TrianglesAround(const int                      theTriangleId,
+                                      const gp_XY&                   thePoint,
+                                      NCollection_LinearVector<int>& theTriangles) const
+{
+  theTriangles.Clear();
+  theTriangles.Append(theTriangleId);
+  for (size_t anIter = 0; anIter < theTriangles.Size(); ++anIter)
+  {
+    const int aTriangleId = theTriangles[anIter];
+    for (const int anEdge : GetTriangle(aTriangleId).myEdges)
+    {
+      const int aNext = neighbour(anEdge, aTriangleId);
+      if (aNext != 0 && isShot(aNext, thePoint)
+          && std::find(theTriangles.begin(), theTriangles.end(), aNext) == theTriangles.end())
+      {
+        theTriangles.Append(aNext);
+      }
+    }
+  }
+  if (!isShot(theTriangleId, thePoint))
+  {
+    theTriangles.Erase(0);
+  }
+}
+
+//=================================================================================================
+
+int BRepMesh_Delaun::findTriangle(const gp_XY& thePoint)
+{
+  // Coarser cells give other starts when a gap in the mesh stops the walk
+  int aFound = 0;
+  myNodeGrid.ForEach(thePoint, [&](const int theNodeId) {
+    const int aStart = theNodeId != 0 ? triangleAtNode(theNodeId) : 0;
+    if (aStart != 0)
+    {
+      aFound = walk(aStart, thePoint);
+    }
+    return aFound == 0;
+  });
+  if (aFound != 0)
+  {
+    return aFound;
+  }
+
+  // Checking all triangles is slow, and a broken face can have thousands of nodes outside of the
+  // mesh. So stop after some that no triangle holds
+  const int aMaxNbMisses = 100;
+  if (myNbMisses < aMaxNbMisses)
+  {
+    for (const int aTriangleId : myMeshData->ElementsOfDomain())
+    {
+      if (isInside(aTriangleId, thePoint))
+      {
+        return aTriangleId;
+      }
+    }
+    ++myNbMisses;
+  }
+  return 0;
+}
+
 //=======================================================================
 // function : createTrianglesOnNewVertices
 // purpose  : Creation of triangles from the new nodes
@@ -630,9 +717,10 @@ void BRepMesh_Delaun::createTrianglesOnNewVertices(IMeshData::VectorOfInteger&  
   myMeshData->Data()->GetTolerance(aTolU, aTolV);
   const double aSqTol = aTolU * aTolU + aTolV * aTolV;
 
-  // Insertion of nodes :
-  bool isModify = true;
+  fillNodeGrid();
+  NCollection_LinearVector<int> aTriangles;
 
+  // Insertion of nodes :
   int                   anIndex = theVertexIndexes.Lower();
   int                   anUpper = theVertexIndexes.Upper();
   Message_ProgressScope aPS(theRange, "Create triangles on new vertices", anUpper);
@@ -648,66 +736,32 @@ void BRepMesh_Delaun::createTrianglesOnNewVertices(IMeshData::VectorOfInteger&  
     int                    aVertexIdx = theVertexIndexes(anIndex);
     const BRepMesh_Vertex& aVertex    = GetVertex(aVertexIdx);
 
-    // Iterator in the list of indexes of circles containing the node
-    IMeshData::ListOfInteger& aCirclesList = myCircles.Select(aVertex.Coord());
-
-    int                                onEgdeId = 0, aTriangleId = 0;
-    IMeshData::ListOfInteger::Iterator aCircleIt(aCirclesList);
-    for (; aCircleIt.More(); aCircleIt.Next())
+    const int aStart = findTriangle(aVertex.Coord());
+    if (aStart == 0)
     {
-      // To add a node in the mesh it is necessary to check conditions:
-      // - the node should be within the boundaries of the mesh and so in an existing triangle
-      // - all adjacent triangles should belong to a component connected with this triangle
-      if (Contains(aCircleIt.Value(), aVertex, aSqTol, onEgdeId))
-      {
-        if (onEgdeId != 0 && GetEdge(onEgdeId).Movability() != BRepMesh_Free)
-        {
-          // We can skip free vertex too close to the frontier edge.
-          if (aVertex.Movability() == BRepMesh_Free)
-          {
-            continue;
-          }
-
-          // However, we should add vertex that have neighboring frontier edges.
-        }
-
-        // Remove triangle even if it contains frontier edge in order
-        // to prevent appearance of incorrect configurations like free
-        // edge glued with frontier #26407
-        aTriangleId = aCircleIt.Value();
-        aCirclesList.Remove(aCircleIt);
-        break;
-      }
+      continue;
     }
 
-    if (aTriangleId > 0)
+    // A node on an edge is added through any of the triangles that hold it. None does if the node
+    // is too close to a frontier edge
+    TrianglesAround(aStart, aVertex.Coord(), aTriangles);
+    int anEdgeOn = 0;
+    if (std::none_of(aTriangles.begin(), aTriangles.end(), [&](const int theTriangleId) {
+          return Contains(theTriangleId, aVertex, aSqTol, anEdgeOn);
+        }))
+    {
+      continue;
+    }
+
+    for (const int aTriangleId : aTriangles)
     {
       deleteTriangle(aTriangleId, aLoopEdges);
-
-      isModify = true;
-      while (isModify && !aCirclesList.IsEmpty())
-      {
-        isModify = false;
-        IMeshData::ListOfInteger::Iterator aCircleIt1(aCirclesList);
-        for (; aCircleIt1.More(); aCircleIt1.Next())
-        {
-          const BRepMesh_Triangle& aElement = GetTriangle(aCircleIt1.Value());
-          const int (&e)[3]                 = aElement.myEdges;
-
-          if (aLoopEdges.IsBound(e[0]) || aLoopEdges.IsBound(e[1]) || aLoopEdges.IsBound(e[2]))
-          {
-            isModify = true;
-            deleteTriangle(aCircleIt1.Value(), aLoopEdges);
-            aCirclesList.Remove(aCircleIt1);
-            break;
-          }
-        }
-      }
-
-      // Creation of triangles with the current node and free edges
-      // and removal of these edges from the list of free edges
-      createTriangles(aVertexIdx, aLoopEdges);
     }
+
+    // Creation of triangles with the current node and free edges
+    // and removal of these edges from the list of free edges
+    createTriangles(aVertexIdx, aLoopEdges);
+    myNodeGrid.Add(aVertexIdx, aVertex.Coord());
   }
 
   ProcessConstraints();
@@ -1508,21 +1562,15 @@ void BRepMesh_Delaun::addTriangle(const int (&theEdgesId)[3],
     }
   }
 
-  int aNewTriangleId =
+  gp_XY  aCenter;
+  double aRadius = 0.0;
+  if (BRepMesh_CircleTool::MakeCircle(GetVertex(theNodesId[0]).Coord(),
+                                      GetVertex(theNodesId[1]).Coord(),
+                                      GetVertex(theNodesId[2]).Coord(),
+                                      aCenter,
+                                      aRadius))
+  {
     myMeshData->AddElement(BRepMesh_Triangle(theEdgesId, theEdgesOri, BRepMesh_Free));
-
-  bool isAdded = true;
-  if (myInitCircles)
-  {
-    isAdded = myCircles.Bind(aNewTriangleId,
-                             GetVertex(theNodesId[0]).Coord(),
-                             GetVertex(theNodesId[1]).Coord(),
-                             GetVertex(theNodesId[2]).Coord());
-  }
-
-  if (!isAdded)
-  {
-    myMeshData->RemoveElement(aNewTriangleId);
   }
 }
 
