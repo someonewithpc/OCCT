@@ -85,15 +85,6 @@ protected:
     return true;
   }
 
-  //! Returns size of cell to be used by acceleration circles grid structure.
-  std::pair<int, int> getCellsCount(const int theVerticesNb) override
-  {
-    return BRepMesh_GeomTool::CellsCount(this->getDFace()->GetSurface(),
-                                         theVerticesNb,
-                                         this->getDFace()->GetDeflection(),
-                                         &this->getRangeSplitter());
-  }
-
   //! Performs processing of generated mesh. Generates surface nodes and inserts them into
   //! structure.
   void postProcessMesh(BRepMesh_Delaun& theMesher, const Message_ProgressRange& theRange) override

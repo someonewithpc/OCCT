@@ -34,12 +34,6 @@ public:
   DEFINE_STANDARD_RTTIEXT(BRepMesh_ConstrainedBaseMeshAlgo, BRepMesh_BaseMeshAlgo)
 
 protected:
-  //! Returns size of cell to be used by acceleration circles grid structure.
-  virtual std::pair<int, int> getCellsCount(const int /*theVerticesNb*/)
-  {
-    return std::pair<int, int>(-1, -1);
-  }
-
   //! Performs processing of generated mesh.
   //! By default does nothing.
   //! Expected to be called from method generateMesh() in successor classes.

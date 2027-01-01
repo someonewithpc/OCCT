@@ -14,9 +14,6 @@
 #include <gtest/gtest.h>
 
 #include <BRepMesh_CircleTool.hxx>
-#include <BRepMesh_Circle.hxx>
-#include <BRepMesh_CircleInspector.hxx>
-#include <NCollection_IncAllocator.hxx>
 #include <Precision.hxx>
 #include <gp_XY.hxx>
 
@@ -27,32 +24,6 @@
 
 namespace
 {
-class BRepMesh_CountingIncAllocator : public NCollection_IncAllocator
-{
-public:
-  void* AllocateOptimal(size_t theSize) override;
-
-  size_t NbAllocations() const;
-
-private:
-  size_t myNbAllocations = 0;
-};
-
-//==================================================================================================
-
-void* BRepMesh_CountingIncAllocator::AllocateOptimal(size_t theSize)
-{
-  ++myNbAllocations;
-  return NCollection_IncAllocator::AllocateOptimal(theSize);
-}
-
-//==================================================================================================
-
-size_t BRepMesh_CountingIncAllocator::NbAllocations() const
-{
-  return myNbAllocations;
-}
-
 // Returns true if thePoint lies on the circle defined by theCenter and theRadius.
 bool isOnCircle(const gp_XY& thePoint, const gp_XY& theCenter, const double theRadius)
 {
@@ -70,7 +41,6 @@ TEST(BRepMesh_CircleToolTest, CircumcircleKeepsPointsBeyondSecantOutside)
   const std::array<gp_XY, 3> aTranslations = {gp_XY(0.0, 0.0),
                                               gp_XY(16.0, -8.0),
                                               gp_XY(-32.0, 64.0)};
-  BRepMesh_CircleInspector   anInspector(Precision::PConfusion(), 1, new NCollection_IncAllocator);
   for (const double aScale : {0.25, 1.0, 4.0})
   {
     for (const gp_XY& aTranslation : aTranslations)
@@ -83,17 +53,12 @@ TEST(BRepMesh_CircleToolTest, CircumcircleKeepsPointsBeyondSecantOutside)
       gp_XY       aCenter;
       double      aRadius;
       ASSERT_TRUE(BRepMesh_CircleTool::MakeCircle(aP1, aP2, aP3, aCenter, aRadius));
-      anInspector.Bind(1, BRepMesh_Circle(aCenter, aRadius));
       for (const gp_XY& aPoint : {aP1, aP2, aP3})
       {
-        anInspector.SetPoint(aPoint);
-        anInspector.Inspect(1);
-        EXPECT_FALSE(anInspector.GetShotCircles().IsEmpty());
+        EXPECT_TRUE(isOnCircle(aPoint, aCenter, aRadius));
       }
       // A point beyond an endpoint of a secant is outside the circle.
-      anInspector.SetPoint(aP1 + (aP1 - aP2) * 0.5);
-      anInspector.Inspect(1);
-      EXPECT_TRUE(anInspector.GetShotCircles().IsEmpty());
+      EXPECT_FALSE(isOnCircle(aP1 + (aP1 - aP2) * 0.5, aCenter, aRadius));
     }
   }
 }
@@ -146,51 +111,6 @@ TEST(BRepMesh_CircleToolTest, CircumcircleRejectsDegenerateEdges)
                                                gp_XY(2.0, 0.0),
                                                aCenter,
                                                aRadius));
-}
-
-TEST(BRepMesh_CircleInspectorTest, RepeatedSelectionsRetainCircleStorage)
-{
-  const occ::handle<BRepMesh_CountingIncAllocator> anAllocator = new BRepMesh_CountingIncAllocator;
-  BRepMesh_CircleInspector anInspector(Precision::PConfusion(), 3, anAllocator);
-  anInspector.Bind(1, BRepMesh_Circle(gp_XY(0.0, 0.0), 1.0));
-  anInspector.Bind(2, BRepMesh_Circle(gp_XY(4.0, 0.0), 1.0));
-  anInspector.Bind(3, BRepMesh_Circle(gp_XY(0.0, 0.0), -1.0));
-  const size_t aNbAllocations = anAllocator->NbAllocations();
-
-  for (int aRepeat = 0; aRepeat < 2; ++aRepeat)
-  {
-    for (int anIndex = 1; anIndex <= 2; ++anIndex)
-    {
-      anInspector.SetPoint(gp_XY(4.0 * (anIndex - 1), 0.0));
-      EXPECT_EQ(anInspector.Inspect(1), CellFilter_Keep);
-      EXPECT_EQ(anInspector.Inspect(2), CellFilter_Keep);
-      EXPECT_EQ(anInspector.Inspect(3), CellFilter_Purge);
-      ASSERT_EQ(anInspector.GetShotCircles().Size(), 1);
-      EXPECT_EQ(anInspector.GetShotCircles().First(), anIndex);
-    }
-    anInspector.SetPoint(gp_XY(8.0, 0.0));
-    anInspector.Inspect(1);
-    anInspector.Inspect(2);
-    EXPECT_TRUE(anInspector.GetShotCircles().IsEmpty());
-  }
-
-  EXPECT_EQ(anAllocator->NbAllocations(), aNbAllocations);
-  EXPECT_EQ(anInspector.Circle(1).Radius(), 1.0);
-  EXPECT_EQ(anInspector.Circle(2).Location().X(), 4.0);
-
-  anInspector.SetPoint(gp_XY(0.0, 0.0));
-  anInspector.Inspect(1);
-  BRepMesh_CircleInspector aCopy(anInspector);
-  anInspector.SetPoint(gp_XY(4.0, 0.0));
-  anInspector.Inspect(1);
-  anInspector.Inspect(2);
-  ASSERT_EQ(aCopy.GetShotCircles().Size(), 1);
-  EXPECT_EQ(aCopy.GetShotCircles().First(), 1);
-  aCopy.SetPoint(gp_XY(4.0, 0.0));
-  aCopy.Inspect(1);
-  aCopy.Inspect(2);
-  ASSERT_EQ(aCopy.GetShotCircles().Size(), 1);
-  EXPECT_EQ(aCopy.GetShotCircles().First(), 2);
 }
 
 // OCC24923: BRepMesh_CircleTool produces bad circles

@@ -22,7 +22,6 @@
 
 class BRepAdaptor_Curve;
 class gp_Pnt2d;
-class BRepMesh_DefaultRangeSplitter;
 
 //! Tool class accumulating common geometrical functions as well as
 //! functionality using shape geometry to produce data necessary for
@@ -192,21 +191,6 @@ public: //! @name static API
 
     return theFirstPoint.SquareDistance(theMidPoint);
   }
-
-  // For better meshing performance we try to estimate the acceleration circles grid structure
-  // sizes: For each parametric direction (U, V) we estimate firstly an approximate distance between
-  // the future points - this estimation takes into account the required face deflection and the
-  // complexity of the face. Particularly, the complexity of the faces based on BSpline curves and
-  // surfaces requires much more points. At the same time, for planar faces and linear parts of the
-  // arbitrary surfaces usually no intermediate points are necessary. The general idea for each
-  // parametric direction: cells_count = 2 ^ log10 ( estimated_points_count ) For linear parametric
-  // direction we fall back to the initial vertex count: cells_count = 2 ^ log10 (
-  // initial_vertex_count )
-  Standard_EXPORT static std::pair<int, int> CellsCount(
-    const occ::handle<Adaptor3d_Surface>& theSurface,
-    const int                             theVerticesNb,
-    const double                          theDeflection,
-    const BRepMesh_DefaultRangeSplitter*  theRangeSplitter);
 
 private:
   //! Classifies the point in case of coincidence of two vectors.

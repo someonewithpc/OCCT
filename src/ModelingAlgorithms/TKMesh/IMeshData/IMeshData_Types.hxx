@@ -33,7 +33,6 @@
 #include <NCollection_IndexedMap.hxx>
 #include <BRepMesh_Vertex.hxx>
 #include <Bnd_B2.hxx>
-#include <BRepMesh_Circle.hxx>
 #include <BRepMesh_Triangle.hxx>
 #include <BRepMesh_PairOfIndex.hxx>
 #include <BRepMesh_Edge.hxx>
@@ -49,7 +48,6 @@ class IMeshData_Curve;
 class IMeshData_PCurve;
 class IMeshData_Model;
 class BRepMesh_VertexInspector;
-class BRepMesh_CircleInspector;
 
 #define DEFINE_INC_ALLOC                                                                           \
   DEFINE_NCOLLECTION_ALLOC                                                                         \
@@ -96,7 +94,6 @@ typedef NCollection_Shared<NCollection_DynamicArray<bool>>               VectorO
 typedef NCollection_Shared<NCollection_DynamicArray<int>>                VectorOfInteger;
 typedef NCollection_Shared<NCollection_DynamicArray<TopAbs_Orientation>> VectorOfOrientation;
 typedef NCollection_Shared<NCollection_DynamicArray<BRepMesh_Triangle>>  VectorOfElements;
-typedef NCollection_Shared<NCollection_DynamicArray<BRepMesh_Circle>>    VectorOfCircle;
 
 typedef NCollection_Shared<NCollection_Array1<BRepMesh_Vertex>>       Array1OfVertexOfDelaun;
 typedef NCollection_Shared<NCollection_DynamicArray<BRepMesh_Vertex>> VectorOfVertex;
@@ -122,7 +119,6 @@ typedef NCollection_Shared<NCollection_List<IPCurveHandle>> ListOfIPCurves;
 typedef NCollection_Shared<TColStd_PackedMapOfInteger> MapOfInteger;
 typedef TColStd_PackedMapOfInteger::Iterator           IteratorOfMapOfInteger;
 
-typedef NCollection_CellFilter<BRepMesh_CircleInspector> CircleCellFilter;
 typedef NCollection_CellFilter<BRepMesh_VertexInspector> VertexCellFilter;
 
 typedef NCollection_Shared<NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher>>

@@ -7,8 +7,6 @@ set(OCCT_BRepMesh_FILES
   BRepMesh_ConstrainedBaseMeshAlgo.hxx
   BRepMesh_ConstrainedBaseMeshAlgo.cxx
   BRepMesh_BoundaryParamsRangeSplitter.hxx
-  BRepMesh_Circle.hxx
-  BRepMesh_CircleInspector.hxx
   BRepMesh_CircleTool.cxx
   BRepMesh_CircleTool.hxx
   BRepMesh_Classifier.cxx
