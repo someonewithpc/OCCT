@@ -371,6 +371,55 @@ bool MathSys_DependentLines::Values(const MathUtils_Vector& theX,
   return Value(theX, theF);
 }
 
+//! Difference of a point at a fixed angle of a tube and a point of a thinner one inside of it. Both
+//! follow the same wave, so it has no root
+struct MathSys_NestedTubes
+{
+  double Angle; //!< angle on the outer tube
+
+  size_t NbVariables() const { return 3; }
+
+  size_t NbEquations() const { return 3; }
+
+  //! Variables are height on the outer tube, and angle and height on the inner one
+  bool Value(const MathUtils_Vector& theX, MathUtils_Vector& theF) const;
+  bool Values(const MathUtils_Vector& theX, MathUtils_Vector& theF, MathUtils_Matrix& theD) const;
+};
+
+//==================================================================================================
+
+bool MathSys_NestedTubes::Value(const MathUtils_Vector& theX, MathUtils_Vector& theF) const
+{
+  const double aHeight1 = theX.At(0), anAngle = theX.At(1), aHeight2 = theX.At(2);
+  theF.ChangeAt(0) = 3.0 * std::cos(Angle) + 5.0 * std::sin(aHeight1) - 2.0 * std::cos(anAngle)
+                     - 5.0 * std::sin(aHeight2);
+  theF.ChangeAt(1) = 3.0 * std::sin(Angle) + 5.0 * std::cos(0.7 * aHeight1)
+                     - 2.0 * std::sin(anAngle) - 5.0 * std::cos(0.7 * aHeight2);
+  theF.ChangeAt(2) = 4.0 * (aHeight1 - aHeight2);
+  return true;
+}
+
+//==================================================================================================
+
+bool MathSys_NestedTubes::Values(const MathUtils_Vector& theX,
+                                 MathUtils_Vector&       theF,
+                                 MathUtils_Matrix&       theD) const
+{
+  const double aHeight1 = theX.At(0), anAngle = theX.At(1), aHeight2 = theX.At(2);
+  theD.ChangeAt(0, 0) = 5.0 * std::cos(aHeight1);
+  theD.ChangeAt(0, 1) = 2.0 * std::sin(anAngle);
+  theD.ChangeAt(0, 2) = -5.0 * std::cos(aHeight2);
+  theD.ChangeAt(1, 0) = -3.5 * std::sin(0.7 * aHeight1);
+  theD.ChangeAt(1, 1) = -2.0 * std::cos(anAngle);
+  theD.ChangeAt(1, 2) = 3.5 * std::sin(0.7 * aHeight2);
+  theD.ChangeAt(2, 0) = 4.0;
+  theD.ChangeAt(2, 1) = 0.0;
+  theD.ChangeAt(2, 2) = -4.0;
+  return Value(theX, theF);
+}
+
+//==================================================================================================
+
 //! Configuration with step acceptance and line minimization.
 MathSys::NewtonConfig lineConfig()
 {
@@ -2916,6 +2965,35 @@ TEST(MathSys_NewtonTest, Newton_LineMinimizationManyEquations_Converges)
       EXPECT_NEAR(aResult.Solution->At(anIndex), 0.0, 1.0e-10) << aCount;
     }
   }
+}
+
+//==================================================================================================
+
+TEST(MathSys_NewtonTest, NewtonBounded_LineMinimizationWithoutRoot_StopsEarly)
+{
+  MathUtils_Vector aLower(size_t{3}, 0.0), anUpper(size_t{3}, 20.0);
+  aLower.ChangeAt(1)  = -10.0;
+  anUpper.ChangeAt(1) = 10.0;
+  const MathUtils_Vector aTolerance(size_t{3}, 1.0e-8);
+  MathSys::NewtonConfig  aConfig = lineConfig();
+  aConfig.MaxStepFraction        = 0.25;
+
+  constexpr int THE_NB_STARTS = 100;
+  uint32_t      aNbSteps      = 0;
+  for (int i = 0; i < THE_NB_STARTS; ++i)
+  {
+    MathSys_NestedTubes aFunction{0.06 * i};
+    MathUtils_Vector    aStart(size_t{3});
+    aStart.ChangeAt(0) = 0.2 * i;
+    aStart.ChangeAt(1) = aFunction.Angle + 0.1;
+    aStart.ChangeAt(2) = aStart.At(0) + 0.05;
+    const MathSys::SystemResult aResult =
+      MathSys::NewtonBounded(aFunction, aStart, aLower, anUpper, aTolerance, aConfig);
+    EXPECT_GT(*aResult.ResidualNorm, 0.5) << i;
+    aNbSteps += static_cast<uint32_t>(aResult.NbIterations);
+  }
+  // A search goes on while |F|^2 falls by 5 percent over 5 steps
+  EXPECT_LT(aNbSteps, 20u * THE_NB_STARTS);
 }
 
 //==================================================================================================

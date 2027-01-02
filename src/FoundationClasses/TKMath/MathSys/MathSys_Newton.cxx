@@ -298,6 +298,8 @@ private:
 
   //! Number of accepted steps over which |F| has to decrease by THE_STALL_RATIO.
   static constexpr uint32_t THE_STALL_WINDOW = 30;
+  //! The same with StepRule::LineMinimization, whose steps are the best ones of their lines
+  static constexpr uint32_t THE_LINE_STALL_WINDOW = 5;
   //! Largest ratio of |F| which is progress: |F|^2 is reduced by 5 percent.
   static constexpr double THE_STALL_RATIO = 0.975;
   //! |F| before each of last THE_STALL_WINDOW accepted steps.
@@ -1409,9 +1411,12 @@ std::optional<MathUtils::Status> NewtonSolver<TheRows, TheCols>::stallStatus(
   const double   theRadius)
 {
   // Stall: |F| hardly decreases and trust radius does not grow.
+  const uint32_t aWindow        = myConfig.StepRule == MathSys::StepRule::LineMinimization
+                                    ? THE_LINE_STALL_WINDOW
+                                    : THE_STALL_WINDOW;
   const bool     isResidualMode = myConfig.Acceptance != MathSys::Acceptance::Step;
-  const uint32_t aSlot          = (theIter - 1) % THE_STALL_WINDOW;
-  if (theIter > THE_STALL_WINDOW && myNorm > THE_STALL_RATIO * myHistory[aSlot]
+  const uint32_t aSlot          = (theIter - 1) % aWindow;
+  if (theIter > aWindow && myNorm > THE_STALL_RATIO * myHistory[aSlot]
       && theRadius <= myRadiusHistory[aSlot] && !(isResidualMode && isRoot(myF, myNorm)))
   {
     if (isResidualMode)
@@ -1419,7 +1424,7 @@ std::optional<MathUtils::Status> NewtonSolver<TheRows, TheCols>::stallStatus(
       return MathUtils::Status::NotConverged;
     }
     // If decrease has halved over window, |F| tends to a value above zero.
-    const double aMiddleNorm = myHistory[(theIter - 1 - THE_STALL_WINDOW / 2) % THE_STALL_WINDOW];
+    const double aMiddleNorm = myHistory[(theIter - 1 - aWindow / 2) % aWindow];
     if (aMiddleNorm - myNorm <= 0.5 * (myHistory[aSlot] - aMiddleNorm))
     {
       return MathUtils::Status::OK;
