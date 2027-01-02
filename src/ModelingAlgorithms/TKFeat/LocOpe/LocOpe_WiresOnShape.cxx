@@ -25,6 +25,7 @@
 
 #include <Bnd_Box2d.hxx>
 #include <BndLib_Add2dCurve.hxx>
+#include <BndLib_Add3dCurve.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepAdaptor_Curve2d.hxx>
@@ -63,6 +64,7 @@
 #include <NCollection_DataMap.hxx>
 #include <NCollection_List.hxx>
 #include <NCollection_IndexedDataMap.hxx>
+#include <NCollection_LinearVector.hxx>
 #include <NCollection_Map.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <ShapeAnalysis_Edge.hxx>
@@ -78,9 +80,59 @@
 
 IMPLEMENT_STANDARD_RTTIEXT(LocOpe_WiresOnShape, Standard_Transient)
 
+namespace
+{
+struct BoundaryEdge
+{
+  TopoDS_Edge Edge;
+  Bnd_Box2d   Box2d; //!< void if it was not asked for
+  Bnd_Box     Box;
+};
+
+//! Edges of a face that is split, with their boxes. They are loaded once for all edges on the face.
+struct FaceBoundary
+{
+  NCollection_LinearVector<BoundaryEdge> Edges;
+  double                                 MaxTolerance = 0.0;
+
+  FaceBoundary(const TopoDS_Face& theFace, const bool theWithBoxes2d)
+  {
+    for (TopExp_Explorer anExp(theFace.Oriented(TopAbs_FORWARD), TopAbs_EDGE); anExp.More();
+         anExp.Next())
+    {
+      BoundaryEdge anEdge;
+      anEdge.Edge             = TopoDS::Edge(anExp.Current());
+      const double aTolerance = BRep_Tool::Tolerance(anEdge.Edge);
+      MaxTolerance            = std::max(MaxTolerance, aTolerance);
+      if (theWithBoxes2d)
+      {
+        const TopoDS_Shape anOnFace =
+          anEdge.Edge.Oriented(TopAbs::Compose(theFace.Orientation(), anEdge.Edge.Orientation()));
+        BndLib_Add2dCurve::Add(BRepAdaptor_Curve2d(TopoDS::Edge(anOnFace), theFace),
+                               aTolerance,
+                               anEdge.Box2d);
+      }
+
+      double                        aFirst, aLast;
+      const occ::handle<Geom_Curve> aCurve = BRep_Tool::Curve(anEdge.Edge, aFirst, aLast);
+      if (aCurve.IsNull() || GeomAdaptor_Curve(aCurve).GetType() > GeomAbs_BSplineCurve)
+      {
+        anEdge.Box.SetWhole();
+      }
+      else
+      {
+        BndLib_Add3dCurve::Add(GeomAdaptor_Curve(aCurve, aFirst, aLast), 0.0, anEdge.Box);
+      }
+      Edges.Append(anEdge);
+    }
+  }
+};
+} // namespace
+
 static bool Project(const TopoDS_Vertex&,
                     const gp_Pnt2d&,
                     const TopoDS_Face&,
+                    const FaceBoundary&,
                     TopoDS_Edge&,
                     double&);
 
@@ -97,6 +149,7 @@ static void PutPCurves(const TopoDS_Edge&, const TopoDS_Edge&, const TopoDS_Shap
 
 static void FindInternalIntersections(const TopoDS_Edge&,
                                       const TopoDS_Face&,
+                                      const FaceBoundary&,
                                       NCollection_IndexedDataMap<TopoDS_Shape,
                                                                  NCollection_List<TopoDS_Shape>,
                                                                  TopTools_ShapeMapHasher>&,
@@ -236,6 +289,13 @@ void LocOpe_WiresOnShape::BindAll()
                                                          Splits;
   int                                                    Ind;
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> anOverlappedEdges;
+  NCollection_DataMap<TopoDS_Shape, FaceBoundary>        aBoundaries;
+  const auto boundaryOf = [&](const TopoDS_Face& theFace) -> const FaceBoundary& {
+    const FaceBoundary* aBoundary = aBoundaries.Seek(theFace);
+    return aBoundary != nullptr
+             ? *aBoundary
+             : *aBoundaries.Bound(theFace, FaceBoundary(theFace, myCheckInterior));
+  };
   for (Ind = 1; Ind <= myMapEF.Extent(); Ind++)
   {
     const TopoDS_Edge& edg = TopoDS::Edge(myMapEF.FindKey(Ind));
@@ -252,7 +312,7 @@ void LocOpe_WiresOnShape::BindAll()
     if (myCheckInterior)
     {
       bool isOverlapped = false;
-      FindInternalIntersections(edg, fac, Splits, isOverlapped);
+      FindInternalIntersections(edg, fac, boundaryOf(fac), Splits, isOverlapped);
       if (isOverlapped)
       {
         anOverlappedEdges.Add(edg);
@@ -322,7 +382,7 @@ void LocOpe_WiresOnShape::BindAll()
           prm = aVertParam.Find(vtx);
         }
       }
-      bool ok = Project(vtx, p2d, fac, Epro, prm);
+      bool ok = Project(vtx, p2d, fac, boundaryOf(fac), Epro, prm);
       if (ok && !isProjected)
       {
 
@@ -500,6 +560,7 @@ bool LocOpe_WiresOnShape::OnEdge(const TopoDS_Vertex& V,
 bool Project(const TopoDS_Vertex& V,
              const gp_Pnt2d&      p2d,
              const TopoDS_Face&   F,
+             const FaceBoundary&  theBoundary,
              TopoDS_Edge&         theEdge,
              double&              param)
 {
@@ -513,9 +574,17 @@ bool Project(const TopoDS_Vertex& V,
   if (theEdge.IsNull())
   {
     gp_Pnt toproj(BRep_Tool::Pnt(V));
-    for (TopExp_Explorer exp(F.Oriented(TopAbs_FORWARD), TopAbs_EDGE); exp.More(); exp.Next())
+    // An edge farther away than any of the tolerances can't hold the vertex.
+    Bnd_Box aVertexBox;
+    aVertexBox.Add(toproj);
+    aVertexBox.Enlarge(aTolV + theBoundary.MaxTolerance + Precision::Confusion());
+    for (const BoundaryEdge& aBoundaryEdge : theBoundary.Edges)
     {
-      const TopoDS_Edge&      edg = TopoDS::Edge(exp.Current());
+      if (aBoundaryEdge.Box.IsOut(aVertexBox))
+      {
+        continue;
+      }
+      const TopoDS_Edge&      edg = aBoundaryEdge.Edge;
       double                  f, l;
       occ::handle<Geom_Curve> C        = BRep_Tool::Curve(edg, f, l);
       double                  aCurDist = Precision::Infinite();
@@ -1298,8 +1367,9 @@ void PutPCurves(const TopoDS_Edge& Efrom, const TopoDS_Edge& Eto, const TopoDS_S
 //=================================================================================================
 
 void FindInternalIntersections(
-  const TopoDS_Edge& theEdge,
-  const TopoDS_Face& theFace,
+  const TopoDS_Edge&  theEdge,
+  const TopoDS_Face&  theFace,
+  const FaceBoundary& theBoundary,
   NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>&
         Splits,
   bool& isOverlapped)
@@ -1337,18 +1407,14 @@ void FindInternalIntersections(
   aTolV2d[0]                = std::max(aTolV2d[0], Precision::PConfusion());
   aTolV2d[1]                = std::max(aTolV2d[1], Precision::PConfusion());
   double           aDistMax = Precision::Confusion() * Precision::Confusion();
-  TopExp_Explorer  Explo(theFace, TopAbs_EDGE);
   ExtremaCC_Solver aSolver;
-  for (; Explo.More(); Explo.Next())
+  for (const BoundaryEdge& aBoundaryEdge : theBoundary.Edges)
   {
-    const TopoDS_Edge&  anEdge = TopoDS::Edge(Explo.Current());
-    BRepAdaptor_Curve2d aPCurve(anEdge, theFace);
-    Bnd_Box2d           aBox;
-    BndLib_Add2dCurve::Add(aPCurve, BRep_Tool::Tolerance(anEdge), aBox);
-    if (theBox.IsOut(aBox))
+    if (theBox.IsOut(aBoundaryEdge.Box2d))
     {
       continue;
     }
+    const TopoDS_Edge& anEdge = aBoundaryEdge.Edge;
 
     const occ::handle<Geom_Curve>& aCurve = BRep_Tool::Curve(anEdge, aFpar, aLpar);
     GeomAdaptor_Curve              aGAcurve(aCurve, aFpar, aLpar);
