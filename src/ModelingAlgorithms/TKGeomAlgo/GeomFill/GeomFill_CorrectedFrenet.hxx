@@ -20,25 +20,26 @@
 #include <Standard.hxx>
 
 #include <NCollection_Array1.hxx>
-#include <NCollection_HArray1.hxx>
+#include <NCollection_LinearVector.hxx>
+#include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
 #include <GeomFill_TrihedronLaw.hxx>
 #include <Standard_Real.hxx>
-#include <NCollection_Sequence.hxx>
 #include <Standard_Integer.hxx>
 #include <GeomAbs_Shape.hxx>
 #include <GeomFill_Trihedron.hxx>
 class GeomFill_Frenet;
-class Law_Function;
 
-//! Defined an Corrected Frenet Trihedron Law It is
-//! like Frenet with an Torsion's minimization
+//! Defines a Corrected Frenet Trihedron Law. It starts as
+//! the Frenet trihedron and follows the curve without
+//! turning around the tangent (rotation minimizing frame).
 class GeomFill_CorrectedFrenet : public GeomFill_TrihedronLaw
 {
 
 public:
   Standard_EXPORT GeomFill_CorrectedFrenet();
 
+  //! Same as the constructor above, the argument has no effect any more.
   Standard_EXPORT GeomFill_CorrectedFrenet(const bool ForEvaluation);
 
   Standard_EXPORT occ::handle<GeomFill_TrihedronLaw> Copy() const override;
@@ -98,9 +99,7 @@ public:
   //! - Frenet
   //! - CorrectedFrenet
   //! - DiscreteTrihedron
-  //! Warning: the CorrectedFrenet must be constructed
-  //! with option ForEvaluation = True,
-  //! the curve must be set by method SetCurve.
+  //! Warning: the curve must be set by method SetCurve.
   Standard_EXPORT GeomFill_Trihedron EvaluateBestMode();
 
   //! Get average value of Tangent(t) and Normal(t) it is useful to
@@ -116,44 +115,38 @@ public:
   DEFINE_STANDARD_RTTIEXT(GeomFill_CorrectedFrenet, GeomFill_TrihedronLaw)
 
 private:
+  //! Point of the curve with its tangent and the normal of the frame.
+  struct Node
+  {
+    double Param = 0.;
+    gp_Pnt Pnt;
+    gp_Vec Tangent;
+    gp_Vec Normal;
+  };
+
+  //! Carries the normal from the start of the curve to its end.
   Standard_EXPORT void Init();
 
-  //! Computes BSpline representation of Normal evolution at one
-  //! interval of continuity of Frenet. Returns True if FuncInt = 0
-  Standard_EXPORT bool InitInterval(const double                  First,
-                                    const double                  Last,
-                                    const double                  Step,
-                                    double&                       startAng,
-                                    gp_Vec&                       prevTangent,
-                                    gp_Vec&                       prevNormal,
-                                    gp_Vec&                       aT,
-                                    gp_Vec&                       aN,
-                                    occ::handle<Law_Function>&    FuncInt,
-                                    NCollection_Sequence<double>& SeqPoles,
-                                    NCollection_Sequence<double>& SeqAngle,
-                                    NCollection_Sequence<gp_Vec>& SeqTangent,
-                                    NCollection_Sequence<gp_Vec>& SeqNormal) const;
+  //! Carries the normal of a node to another parameter in one step.
+  Node nextNode(const Node& theNode, const double theParam) const;
 
-  //! Computes angle of Normal evolution of Frenet between any two points on the curve.
-  Standard_EXPORT double CalcAngleAT(const gp_Vec& Tangent,
-                                     const gp_Vec& Normal,
-                                     const gp_Vec& prevTangent,
-                                     const gp_Vec& prevNormal) const;
+  //! Adds the nodes needed from the given one up to a parameter, and returns the node there.
+  Node addNodes(const Node& theNode, const double theLast, const double theMinStep);
 
-  //! Get corrected value of angle of Normal evolution of Frenet
-  Standard_EXPORT double GetAngleAT(const double P) const;
+  //! Replaces the normal and the binormal of Frenet.
+  void correct(const double  theParam,
+               const gp_Vec& theTangent,
+               gp_Vec&       theNormal,
+               gp_Vec&       theBiNormal) const;
 
-  occ::handle<GeomFill_Frenet>             frenet;
-  occ::handle<Law_Function>                EvolAroundT;
-  occ::handle<Law_Function>                TLaw;
-  gp_Vec                                   AT;
-  gp_Vec                                   AN;
-  bool                                     isFrenet;
-  bool                                     myForEvaluation;
-  occ::handle<NCollection_HArray1<double>> HArrPoles;
-  occ::handle<NCollection_HArray1<double>> HArrAngle;
-  occ::handle<NCollection_HArray1<gp_Vec>> HArrTangent;
-  occ::handle<NCollection_HArray1<gp_Vec>> HArrNormal;
+  //! Finds the bounds of the intervals of continuity: the frame is as smooth as the tangent.
+  void findIntervals(const GeomAbs_Shape               theShape,
+                     NCollection_LinearVector<double>& theBounds) const;
+
+  occ::handle<GeomFill_Frenet>     frenet;
+  bool                             isFrenet; //!< a conic or a line, the frame of Frenet is used
+  NCollection_LinearVector<Node>   myNodes;  //!< sorted by parameter
+  NCollection_LinearVector<double> myJumps;  //!< parameters where the tangent jumps
 };
 
 #endif // _GeomFill_CorrectedFrenet_HeaderFile

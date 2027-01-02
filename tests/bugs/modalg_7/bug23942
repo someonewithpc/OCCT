@@ -1,5 +1,3 @@
-puts "TODO OCC21413 ALL: bad accuracy of approximation"
-
 puts "========"
 puts "OCC23942"
 puts "========"

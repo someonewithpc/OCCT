@@ -18,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include <Geom_BSplineCurve.hxx>
+#include <Geom_BSplineSurface.hxx>
 #include <NCollection_HArray1.hxx>
 #include <GeomAPI_Interpolate.hxx>
 #include <BRep_Builder.hxx>
@@ -59,7 +60,9 @@
 #include <TopoDS_Wire.hxx>
 #include <TopExp_Explorer.hxx>
 
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace
 {
@@ -594,4 +597,71 @@ TEST(BRepOffsetAPI_MakePipeShellTest, GuideWithContact_TwoSpineEdges_KeepsAngle)
 TEST(BRepOffsetAPI_MakePipeShellTest, GuideContactOnBorder_PlaneTrihedron_BuildsSolid)
 {
   checkTwoEdgeGuidedSweep(BRepFill_ContactOnBorder, 0.55, 0.3);
+}
+
+//=================================================================================================
+
+TEST(BRepOffsetAPI_MakePipeShellTest, SquareAlongNearlyStraightSpline_DoesNotTwist)
+{
+  const gp_Pnt                             aPoints[] = {{20, 0, 0},
+                                                        {15, 10, 8},
+                                                        {3, 17, 16},
+                                                        {-10, 20, 24},
+                                                        {-19, 18, 32},
+                                                        {-19, 12, 40},
+                                                        {-10, 3, 48},
+                                                        {4, -7, 56},
+                                                        {16, -15, 64},
+                                                        {20, -20, 72}};
+  occ::handle<NCollection_HArray1<gp_Pnt>> anArray   = new NCollection_HArray1<gp_Pnt>(1, 10);
+  std::copy(std::begin(aPoints), std::end(aPoints), anArray->begin());
+  GeomAPI_Interpolate anInterpolate(anArray, false, Precision::Confusion());
+  anInterpolate.Perform();
+  const occ::handle<Geom_BSplineCurve> aPath = anInterpolate.Curve();
+
+  gp_Pnt aStart;
+  gp_Vec aTangent;
+  aPath->D1(aPath->FirstParameter(), aStart, aTangent);
+  const gp_Ax2               anAxes(aStart, aTangent);
+  const gp_Vec               aX = 2.7 * gp_Vec(anAxes.XDirection());
+  const gp_Vec               aY = 2.7 * gp_Vec(anAxes.YDirection());
+  BRepBuilderAPI_MakePolygon aSquare(aStart.Translated(aX + aY),
+                                     aStart.Translated(aY - aX),
+                                     aStart.Translated(-aX - aY),
+                                     aStart.Translated(aX - aY),
+                                     true);
+
+  const TopoDS_Wire aSpine = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(aPath)).Wire();
+  BRepOffsetAPI_MakePipeShell aPipe(aSpine);
+  aPipe.Add(aSquare.Wire());
+  aPipe.Build();
+  ASSERT_TRUE(aPipe.IsDone());
+
+  // The velocity of a corner has no part across the path
+  for (TopExp_Explorer anExp(aPipe.Shape(), TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    const occ::handle<Geom_BSplineSurface> aSurface =
+      occ::down_cast<Geom_BSplineSurface>(BRep_Tool::Surface(TopoDS::Face(anExp.Current())));
+    ASSERT_FALSE(aSurface.IsNull());
+    double aU1, aU2, aV1, aV2;
+    aSurface->Bounds(aU1, aU2, aV1, aV2);
+    for (int i = 1; i < 400; ++i)
+    {
+      const double aV = aV1 + (aV2 - aV1) * i / 400.;
+      gp_Pnt       aCenter, aCorner;
+      gp_Vec       aVelocity, aDU, aDV;
+      aPath->D1(aV, aCenter, aVelocity);
+      aSurface->D1(aU1, aV, aCorner, aDU, aDV);
+      const gp_Vec aRadius(aCenter, aCorner);
+      const double aTurn = (aDV - aVelocity).Dot(aVelocity.Normalized().Crossed(aRadius))
+                           / (aRadius.SquareMagnitude() * aVelocity.Magnitude());
+      EXPECT_NEAR(aTurn, 0., 1.e-3) << "parameter " << aV;
+    }
+  }
+
+  ASSERT_TRUE(aPipe.MakeSolid());
+  EXPECT_TRUE(BRepCheck_Analyzer(aPipe.Shape()).IsValid());
+  GProp_GProps aProps;
+  BRepGProp::VolumeProperties(aPipe.Shape(), aProps, 1.e-6);
+  EXPECT_NEAR(aProps.Mass(), 5.4 * 5.4 * wireLength(aSpine), 0.05);
 }

@@ -26,33 +26,15 @@
 #include <GeomFill_CorrectedFrenet.hxx>
 
 #include <Adaptor3d_Curve.hxx>
-#include <Bnd_Box.hxx>
-#include <BndLib_Add3dCurve.hxx>
-#include <Geom_BezierCurve.hxx>
-#include <Geom_BSplineCurve.hxx>
-#include <Geom_Plane.hxx>
+#include <ElCLib.hxx>
 #include <GeomAbs_CurveType.hxx>
 #include <GeomFill_Frenet.hxx>
-#include <GeomFill_SnglrFunc.hxx>
-#include <GeomFill_TrihedronLaw.hxx>
 #include <GeomLib.hxx>
-#include <gp_Vec.hxx>
-#include <gp_Vec2d.hxx>
-#include <Law_BSpFunc.hxx>
-#include <Law_BSpline.hxx>
-#include <Law_Composite.hxx>
-#include <Law_Constant.hxx>
-#include <Law_Function.hxx>
-#include <Law_Interpolate.hxx>
 #include <Precision.hxx>
-#include <Standard_Type.hxx>
-#include <gp_Pnt.hxx>
-#include <NCollection_Array1.hxx>
-#include <NCollection_HArray1.hxx>
-#include <NCollection_Sequence.hxx>
-#include <NCollection_LinearVector.hxx>
+#include <Standard_OutOfRange.hxx>
 
-#include <cstdio>
+#include <algorithm>
+
 IMPLEMENT_STANDARD_RTTIEXT(GeomFill_CorrectedFrenet, GeomFill_TrihedronLaw)
 
 static double ComputeTorsion(const double Param, const occ::handle<Adaptor3d_Curve>& aCurve)
@@ -81,237 +63,59 @@ static double ComputeTorsion(const double Param, const occ::handle<Adaptor3d_Cur
   return Torsion;
 }
 
-//===============================================================
-// Function : smoothlaw
-// Purpose : to smooth a law : Reduce the number of knots
-//===============================================================
-static void smoothlaw(occ::handle<Law_BSpline>&                       Law,
-                      const occ::handle<NCollection_HArray1<double>>& Points,
-                      const occ::handle<NCollection_HArray1<double>>& Param,
-                      const double                                    Tol)
-{
-  double                   tol, d;
-  int                      ii, Nbk;
-  bool                     B, Ok;
-  occ::handle<Law_BSpline> BS = Law->Copy();
-
-  Nbk = BS->NbKnots();
-  tol = Tol / 10;
-  Ok  = false;
-
-  for (ii = Nbk - 1; ii > 1; ii--)
-  { // Une premiere passe tolerance serres
-    B = BS->RemoveKnot(ii, 0, tol);
-    if (B)
-    {
-      Ok = true;
-    }
-  }
-
-  if (Ok)
-  { // controle
-    tol = 0.;
-    for (ii = 1; ii <= Param->Length() && Ok; ii++)
-    {
-      d = std::abs(BS->Value(Param->Value(ii)) - Points->Value(ii));
-      if (d > tol)
-      {
-        tol = d;
-      }
-      Ok = (tol <= Tol);
-    }
-    if (Ok)
-    {
-      tol = (Tol - tol) / 2;
-    }
-    else
-    {
-#ifdef OCCT_DEBUG
-      std::cout << "smooth law echec" << std::endl;
-#endif
-      return; // Echec
-    }
-  }
-  else
-  {
-    tol = Tol / 2;
-  }
-
-  if (Ok)
-  {
-    Law = BS;
-  }
-
-  Ok  = false; // Une deuxieme passe tolerance desserre
-  Nbk = BS->NbKnots();
-  for (ii = Nbk - 1; ii > 1; ii--)
-  {
-    B = BS->RemoveKnot(ii, 0, tol);
-    if (B)
-    {
-      Ok = true;
-    }
-  }
-
-  if (Ok)
-  { // controle
-    tol = 0.;
-    for (ii = 1; ii <= Param->Length() && Ok; ii++)
-    {
-      d = std::abs(BS->Value(Param->Value(ii)) - Points->Value(ii));
-      if (d > tol)
-      {
-        tol = d;
-      }
-      Ok = (tol <= Tol);
-    }
-    if (!Ok)
-    {
-#ifdef OCCT_DEBUG
-      std::cout << "smooth law echec" << std::endl;
-#endif
-    }
-  }
-  if (Ok)
-  {
-    Law = BS;
-  }
-}
-
 //=================================================================================================
 
-static bool FindPlane(const occ::handle<Adaptor3d_Curve>& theC, occ::handle<Geom_Plane>& theP)
+static gp_Vec Reflected(const gp_Vec& theVec, const gp_Vec& theAxis)
 {
-  bool                                     found = true;
-  occ::handle<NCollection_HArray1<gp_Pnt>> TabP;
+  return theVec - theAxis * (2. * theVec.Dot(theAxis) / theAxis.SquareMagnitude());
+}
 
-  switch (theC->GetType())
+//=======================================================================
+// function : Transported
+// purpose  : Moves the normal of a point of the curve to another point without turning it
+//            around the tangent. Double reflection, see W. Wang et al., "Computation of
+//            Rotation Minimizing Frames", ACM Transactions on Graphics 27(1), 2008
+//=======================================================================
+static gp_Vec Transported(const gp_Pnt& thePnt1,
+                          const gp_Vec& theTangent1,
+                          const gp_Vec& theNormal1,
+                          const gp_Pnt& thePnt2,
+                          const gp_Vec& theTangent2)
+{
+  // At a corner or a cusp the chord says nothing about the way of the tangent,
+  // with the tangent in its place the normal takes the shortest rotation
+  gp_Vec aChord(thePnt1, thePnt2);
+  if (aChord.Dot(theTangent1) <= 0.5 * aChord.Magnitude())
   {
-
-    case GeomAbs_Line: {
-      found = false;
-    }
-    break;
-
-    case GeomAbs_Circle:
-      theP = new Geom_Plane(gp_Ax3(theC->Circle().Position()));
-      break;
-
-    case GeomAbs_Ellipse:
-      theP = new Geom_Plane(gp_Ax3(theC->Ellipse().Position()));
-      break;
-
-    case GeomAbs_Hyperbola:
-      theP = new Geom_Plane(gp_Ax3(theC->Hyperbola().Position()));
-      break;
-
-    case GeomAbs_Parabola:
-      theP = new Geom_Plane(gp_Ax3(theC->Parabola().Position()));
-      break;
-
-    case GeomAbs_BezierCurve: {
-      occ::handle<Geom_BezierCurve> GC  = theC->Bezier();
-      int                           nbp = GC->NbPoles();
-      if (nbp < 2)
-      {
-        found = false;
-      }
-      else if (nbp == 2)
-      {
-        found = false;
-      }
-      else
-      {
-        TabP = new NCollection_HArray1<gp_Pnt>(GC->Poles());
-      }
-    }
-    break;
-
-    case GeomAbs_BSplineCurve: {
-      occ::handle<Geom_BSplineCurve> GC  = theC->BSpline();
-      int                            nbp = GC->NbPoles();
-      if (nbp < 2)
-      {
-        found = false;
-      }
-      else if (nbp == 2)
-      {
-        found = false;
-      }
-      else
-      {
-        TabP = new NCollection_HArray1<gp_Pnt>(GC->Poles());
-      }
-    }
-    break;
-
-    default: { // On utilise un echantillonage
-      int    nbp = 15 + theC->NbIntervals(GeomAbs_C3);
-      double f, l, t, inv;
-      int    ii;
-      f    = theC->FirstParameter();
-      l    = theC->LastParameter();
-      inv  = 1. / (nbp - 1);
-      TabP = new (NCollection_HArray1<gp_Pnt>)(1, nbp);
-      for (ii = 1; ii <= nbp; ii++)
-      {
-        t = (f * (nbp - ii) + l * (ii - 1));
-        t *= inv;
-        TabP->SetValue(ii, theC->Value(t));
-      }
-    }
+    aChord = theTangent1;
   }
 
-  if (!TabP.IsNull())
-  { // Recherche d'un plan moyen et controle
-    bool   issingular;
-    gp_Ax2 inertia;
-    GeomLib::AxeOfInertia(TabP->Array1(), inertia, issingular);
-    if (issingular)
-    {
-      found = false;
-    }
-    else
-    {
-      theP = new Geom_Plane(inertia);
-    }
-    if (found)
-    {
-      // control = Controle(TabP->Array1(), P,  myTolerance);
-      //	bool isOnPlane;
-      double a, b, c, d, dist;
-      int    ii;
-      theP->Coefficients(a, b, c, d);
-      for (ii = 1; ii <= TabP->Length() && found; ii++)
-      {
-        const gp_XYZ& xyz = TabP->Value(ii).XYZ();
-        dist              = a * xyz.X() + b * xyz.Y() + c * xyz.Z() + d;
-        found             = (std::abs(dist) <= Precision::Confusion());
-      }
-      return found;
-    }
+  gp_Vec       aNormal = Reflected(theNormal1, aChord);
+  const gp_Vec aDelta  = theTangent2 - Reflected(theTangent1, aChord);
+  if (aDelta.Magnitude() > Precision::Angular())
+  {
+    aNormal = Reflected(aNormal, aDelta);
   }
-
-  return found;
+  aNormal -= theTangent2 * aNormal.Dot(theTangent2);
+  return aNormal.Normalized();
 }
 
 //=================================================================================================
 
 GeomFill_CorrectedFrenet::GeomFill_CorrectedFrenet()
-    : isFrenet(false)
+    : frenet(new GeomFill_Frenet()),
+      isFrenet(false)
 {
-  frenet          = new GeomFill_Frenet();
-  myForEvaluation = false;
 }
 
 //=================================================================================================
 
-GeomFill_CorrectedFrenet::GeomFill_CorrectedFrenet(const bool ForEvaluation)
-    : isFrenet(false)
+GeomFill_CorrectedFrenet::GeomFill_CorrectedFrenet(const bool)
+    : GeomFill_CorrectedFrenet()
 {
-  frenet          = new GeomFill_Frenet();
-  myForEvaluation = ForEvaluation;
 }
+
+//=================================================================================================
 
 occ::handle<GeomFill_TrihedronLaw> GeomFill_CorrectedFrenet::Copy() const
 {
@@ -323,6 +127,8 @@ occ::handle<GeomFill_TrihedronLaw> GeomFill_CorrectedFrenet::Copy() const
   return copy;
 }
 
+//=================================================================================================
+
 bool GeomFill_CorrectedFrenet::SetCurve(const occ::handle<Adaptor3d_Curve>& C)
 {
   GeomFill_TrihedronLaw::SetCurve(C);
@@ -330,363 +136,135 @@ bool GeomFill_CorrectedFrenet::SetCurve(const occ::handle<Adaptor3d_Curve>& C)
   {
     frenet->SetCurve(C);
 
-    GeomAbs_CurveType type;
-    type = C->GetType();
-    switch (type)
+    switch (C->GetType())
     {
       case GeomAbs_Circle:
       case GeomAbs_Ellipse:
       case GeomAbs_Hyperbola:
       case GeomAbs_Parabola:
       case GeomAbs_Line: {
-        // No probleme isFrenet
         isFrenet = true;
         break;
       }
       default: {
-        // We have to search singularities
-        isFrenet = true;
+        isFrenet = false;
         Init();
       }
     }
   }
-  return isFrenet;
+  return true;
 }
 
 //=================================================================================================
 
 void GeomFill_CorrectedFrenet::Init()
 {
-  EvolAroundT                    = new Law_Composite();
-  int                        NbI = frenet->NbIntervals(GeomAbs_C0), i;
-  NCollection_Array1<double> T(1, NbI + 1);
-  frenet->Intervals(T, GeomAbs_C0);
-  occ::handle<Law_Function> Func;
-  // OCC78
-  NCollection_Sequence<double> SeqPoles, SeqAngle;
-  NCollection_Sequence<gp_Vec> SeqTangent, SeqNormal;
+  myNodes.Clear();
+  myJumps.Clear();
 
-  gp_Vec Tangent, Normal, BN;
-  frenet->D0(myTrimmed->FirstParameter(), Tangent, Normal, BN);
-  int NbStep;
-  //  double StartAng = 0, AvStep, Step, t;
-  double StartAng = 0, AvStep, Step;
+  const int                  aNbInt = frenet->NbIntervals(GeomAbs_CN);
+  NCollection_Array1<double> aBounds(1, aNbInt + 1);
+  frenet->Intervals(aBounds, GeomAbs_CN);
 
-  NbStep = 10;
-  AvStep = (myTrimmed->LastParameter() - myTrimmed->FirstParameter()) / NbStep;
-  for (i = 1; i <= NbI; i++)
+  Node aNode;
+  for (int anInt = 1; anInt <= aNbInt; ++anInt)
   {
-    NbStep = std::max(int((T(i + 1) - T(i)) / AvStep), 3);
-    Step   = (T(i + 1) - T(i)) / NbStep;
-    if (!InitInterval(T(i),
-                      T(i + 1),
-                      Step,
-                      StartAng,
-                      Tangent,
-                      Normal,
-                      AT,
-                      AN,
-                      Func,
-                      SeqPoles,
-                      SeqAngle,
-                      SeqTangent,
-                      SeqNormal))
+    const double aFirst = aBounds(anInt), aLast = aBounds(anInt + 1);
+    SetInterval(aFirst, aLast);
+
+    // About one step per radian at the start, so that no step takes a whole turn of a helix
+    gp_Pnt aPnt;
+    gp_Vec aD1, aD2;
+    myTrimmed->D2(aFirst, aPnt, aD1, aD2);
+    const double aTurn = aD1.Crossed(aD2).Magnitude() * (aLast - aFirst)
+                         / std::max(aD1.SquareMagnitude(), gp::Resolution());
+    const int    aNbSteps = static_cast<int>(std::clamp(aTurn, 4., 256.));
+    const double aStep    = (aLast - aFirst) / aNbSteps;
+
+    gp_Vec aTangent, aNormal, aBiNormal;
+    frenet->D0(aFirst, aTangent, aNormal, aBiNormal);
+    if (anInt > 1)
     {
-      if (isFrenet)
+      aNormal = Transported(aNode.Pnt, aNode.Tangent, aNode.Normal, aNode.Pnt, aTangent);
+      if (aTangent.Subtracted(aNode.Tangent).Magnitude() > Precision::Angular())
       {
-        isFrenet = false;
+        myJumps.Append(aFirst);
       }
     }
-    occ::down_cast<Law_Composite>(EvolAroundT)->ChangeLaws().Append(Func);
-  }
-  if (myTrimmed->IsPeriodic())
-  {
-    occ::down_cast<Law_Composite>(EvolAroundT)->SetPeriodic();
-  }
+    aNode = {aFirst, aPnt, aTangent, aNormal};
 
-  TLaw = EvolAroundT;
-  // OCC78
-  int iEnd = SeqPoles.Length();
-  if (iEnd != 0)
-  {
-    HArrPoles   = new NCollection_HArray1<double>(1, iEnd);
-    HArrAngle   = new NCollection_HArray1<double>(1, iEnd);
-    HArrTangent = new NCollection_HArray1<gp_Vec>(1, iEnd);
-    HArrNormal  = new NCollection_HArray1<gp_Vec>(1, iEnd);
-    for (i = 1; i <= iEnd; i++)
+    for (int i = 1; i <= aNbSteps; ++i)
     {
-      HArrPoles->ChangeValue(i)   = SeqPoles(i);
-      HArrAngle->ChangeValue(i)   = SeqAngle(i);
-      HArrTangent->ChangeValue(i) = SeqTangent(i);
-      HArrNormal->ChangeValue(i)  = SeqNormal(i);
-    };
+      aNode = addNodes(aNode, i == aNbSteps ? aLast : aFirst + i * aStep, aStep / 1024.);
+    }
   }
+  SetInterval(myCurve->FirstParameter(), myCurve->LastParameter());
 }
 
-//===============================================================
-// Function : InitInterval
-// Purpose : Compute the angle law on a span
-//===============================================================
-bool GeomFill_CorrectedFrenet::InitInterval(const double                  First,
-                                            const double                  Last,
-                                            const double                  Step,
-                                            double&                       startAng,
-                                            gp_Vec&                       prevTangent,
-                                            gp_Vec&                       prevNormal,
-                                            gp_Vec&                       aT,
-                                            gp_Vec&                       aN,
-                                            occ::handle<Law_Function>&    FuncInt,
-                                            NCollection_Sequence<double>& SeqPoles,
-                                            NCollection_Sequence<double>& SeqAngle,
-                                            NCollection_Sequence<gp_Vec>& SeqTangent,
-                                            NCollection_Sequence<gp_Vec>& SeqNormal) const
+//=================================================================================================
+
+GeomFill_CorrectedFrenet::Node GeomFill_CorrectedFrenet::nextNode(const Node&  theNode,
+                                                                  const double theParam) const
 {
-  gp_Vec                       Tangent, Normal, BN, cross;
-  NCollection_Sequence<double> parameters;
-  NCollection_Sequence<double> EvolAT;
-  double                       Param  = First;
-  bool                         isZero = true, isConst = true;
-  gp_Pnt                       PonC;
-  gp_Vec                       D1;
-
-  frenet->SetInterval(First, Last); // To have right evaluation at bounds
-  GeomFill_SnglrFunc CS(myCurve);
-  Bnd_Box            aCurveBoundBox;
-  BndLib_Add3dCurve::Add(CS, First, Last, 1.e-2, aCurveBoundBox);
-  const double LengthMin = aCurveBoundBox.GetGap() * 1.e-4;
-
-  aT = gp_Vec(0, 0, 0);
-  aN = gp_Vec(0, 0, 0);
-
-  double angleAT  = 0.;
-  double currStep = Step;
-
-  occ::handle<Geom_Plane> aPlane;
-  bool                    isPlanar = false;
-  if (!myForEvaluation)
-  {
-    isPlanar = FindPlane(myCurve, aPlane);
-  }
-
-  int          i         = 1;
-  double       currParam = Param;
-  const double DLast     = Last - Precision::PConfusion();
-
-  while (Param < Last)
-  {
-    if (currParam > DLast)
-    {
-      if (std::abs(DLast - Param) < Precision::SquareConfusion())
-      {
-        Param = currParam;
-      }
-
-      currStep  = DLast - Param;
-      currParam = Last;
-    }
-    if (isPlanar)
-    {
-      currParam = Last;
-    }
-
-    frenet->D0(currParam, Tangent, Normal, BN);
-    if (prevTangent.Angle(Tangent) < M_PI / 3 || i == 1)
-    {
-      parameters.Append(currParam);
-      // OCC78
-      SeqPoles.Append(Param);
-      SeqAngle.Append(i > 1 ? EvolAT(i - 1) : startAng);
-      SeqTangent.Append(prevTangent);
-      SeqNormal.Append(prevNormal);
-      angleAT = CalcAngleAT(Tangent, Normal, prevTangent, prevNormal);
-
-      if (isConst && i > 1)
-      {
-        if (std::abs(angleAT) > Precision::PConfusion())
-        {
-          isConst = false;
-        }
-      }
-
-      angleAT += (i > 1) ? EvolAT(i - 1) : startAng;
-      EvolAT.Append(angleAT);
-      prevNormal = Normal;
-
-      if (isZero)
-      {
-        if (std::abs(angleAT) > Precision::PConfusion())
-        {
-          isZero = false;
-        }
-      }
-
-      aT += Tangent;
-      cross = Tangent.Crossed(Normal);
-      aN.SetLinearForm(std::sin(angleAT),
-                       cross,
-                       1 - std::cos(angleAT),
-                       Tangent.Crossed(cross),
-                       Normal + aN);
-      prevTangent = Tangent;
-      Param       = currParam;
-      i++;
-
-      // Evaluate the Next step
-      CS.D1(Param, PonC, D1);
-      double L    = std::max(PonC.XYZ().Modulus() / 2, LengthMin);
-      double norm = D1.Magnitude();
-      if (norm < Precision::Confusion())
-      {
-        norm = Precision::Confusion();
-      }
-      currStep = L / norm;
-      if (currStep > Step)
-      {
-        currStep = Step; // default value
-      }
-    }
-    else
-    {
-      currStep /= 2; // Step too long !
-    }
-
-    currParam = Param + currStep;
-  }
-
-  if (!isPlanar)
-  {
-    aT /= parameters.Length() - 1;
-    aN /= parameters.Length() - 1;
-  }
-  startAng = angleAT;
-
-  // Interpolation
-  if (isConst || isPlanar)
-  {
-    FuncInt = new Law_Constant();
-    occ::down_cast<Law_Constant>(FuncInt)->Set(angleAT, First, Last);
-  }
-
-  else
-  {
-    int                                      Length = parameters.Length();
-    occ::handle<NCollection_HArray1<double>> pararr = new NCollection_HArray1<double>(1, Length);
-    occ::handle<NCollection_HArray1<double>> angleATarr =
-      new NCollection_HArray1<double>(1, Length);
-
-    for (int aParamIndex = 1; aParamIndex <= Length; ++aParamIndex)
-    {
-      pararr->ChangeValue(aParamIndex)     = parameters(aParamIndex);
-      angleATarr->ChangeValue(aParamIndex) = EvolAT(aParamIndex);
-    }
-
-    Law_Interpolate lawAT(angleATarr, pararr, false, Precision::PConfusion());
-    lawAT.Perform();
-    occ::handle<Law_BSpline> BS = lawAT.Curve();
-    smoothlaw(BS, angleATarr, pararr, 0.1);
-
-    FuncInt = new Law_BSpFunc(BS, First, Last);
-  }
-  return isZero;
+  Node   aNext;
+  gp_Vec aNormal, aBiNormal;
+  aNext.Param = theParam;
+  aNext.Pnt   = myTrimmed->Value(theParam);
+  frenet->D0(theParam, aNext.Tangent, aNormal, aBiNormal);
+  aNext.Normal =
+    Transported(theNode.Pnt, theNode.Tangent, theNode.Normal, aNext.Pnt, aNext.Tangent);
+  return aNext;
 }
 
-//===============================================================
-// Function : CalcAngleAT (OCC78)
-// Purpose : Calculate angle of rotation of trihedron normal and its derivatives relative
-//           at any position on his curve
-//===============================================================
-double GeomFill_CorrectedFrenet::CalcAngleAT(const gp_Vec& Tangent,
-                                             const gp_Vec& Normal,
-                                             const gp_Vec& prevTangent,
-                                             const gp_Vec& prevNormal) const
+//=================================================================================================
+
+GeomFill_CorrectedFrenet::Node GeomFill_CorrectedFrenet::addNodes(const Node&  theNode,
+                                                                  const double theLast,
+                                                                  const double theMinStep)
 {
-  double angle;
-  gp_Vec Normal_rot, cross;
-  angle = Tangent.Angle(prevTangent);
-  if (std::abs(angle) > Precision::Angular() && std::abs(angle) < M_PI - Precision::Angular())
+  constexpr double THE_TOLERANCE = 1.e-9; // angle between one step and two halves of it
+
+  const Node aMiddle = nextNode(theNode, 0.5 * (theNode.Param + theLast));
+  const Node aDirect = nextNode(theNode, theLast);
+  const Node aHalves = nextNode(aMiddle, theLast);
+  const bool isExact = theNode.Tangent.Dot(aDirect.Tangent) > 0.5
+                       && aHalves.Normal.Subtracted(aDirect.Normal).Magnitude() < THE_TOLERANCE;
+  if (isExact || theLast - theNode.Param <= theMinStep)
   {
-    cross      = Tangent.Crossed(prevTangent).Normalized();
-    Normal_rot = Normal + sin(angle) * cross.Crossed(Normal)
-                 + (1 - cos(angle)) * cross.Crossed(cross.Crossed(Normal));
+    myNodes.Append(theNode);
+    myNodes.Append(aMiddle);
+    return aHalves;
   }
-  else
-  {
-    Normal_rot = Normal;
-  }
-  double angleAT = Normal_rot.Angle(prevNormal);
-  if (angleAT > Precision::Angular() && M_PI - angleAT > Precision::Angular())
-  {
-    if (Normal_rot.Crossed(prevNormal).IsOpposite(prevTangent, Precision::Angular()))
-    {
-      angleAT = -angleAT;
-    }
-  }
-  return angleAT;
+  return addNodes(addNodes(theNode, aMiddle.Param, theMinStep), theLast, theMinStep);
 }
 
-//===============================================================
-// Function : ... (OCC78)
-// Purpose : This family of functions produce conversion of angle utility
-//===============================================================
-static double corr2PI_PI(double Ang)
-{
-  return Ang = (Ang < M_PI ? Ang : Ang - 2 * M_PI);
-}
+//=================================================================================================
 
-static double diffAng(double A, double Ao)
+void GeomFill_CorrectedFrenet::correct(const double  theParam,
+                                       const gp_Vec& theTangent,
+                                       gp_Vec&       theNormal,
+                                       gp_Vec&       theBiNormal) const
 {
-  double dA = (A - Ao) - std::floor((A - Ao) / 2.0 / M_PI) * 2.0 * M_PI;
-  return dA = dA >= 0 ? corr2PI_PI(dA) : -corr2PI_PI(-dA);
-}
+  double       aParam = theParam;
+  const double aFirst = myCurve->FirstParameter(), aLast = myCurve->LastParameter();
+  if (myCurve->IsPeriodic()
+      && (aParam < aFirst - Precision::PConfusion() || aParam > aLast + Precision::PConfusion()))
+  {
+    aParam = ElCLib::InPeriod(aParam, aFirst, aFirst + myCurve->Period());
+  }
 
-//===============================================================
-// Function : CalcAngleAT (OCC78)
-// Purpose : Calculate angle of rotation of trihedron normal and its derivatives relative
-//           at any position on his curve
-//===============================================================
-double GeomFill_CorrectedFrenet::GetAngleAT(const double Param) const
-{
-  // Search index of low margin from poles of TLaw by bisection method
-  int iB = 1, iE = HArrPoles->Length(), iC = (iE + iB) / 2;
-  if (Param == HArrPoles->Value(iB))
+  const Node* aNode =
+    std::upper_bound(myNodes.cbegin(),
+                     myNodes.cend(),
+                     aParam,
+                     [](const double theVal, const Node& theIt) { return theVal < theIt.Param; });
+  if (aNode != myNodes.cbegin())
   {
-    return TLaw->Value(Param);
+    --aNode;
   }
-  if (Param > HArrPoles->Value(iE))
-  {
-    iC = iE;
-  }
-  if (iC < iE)
-  {
-    while (HArrPoles->Value(iC) > Param || Param > HArrPoles->Value(iC + 1))
-    {
-      if (HArrPoles->Value(iC) < Param)
-      {
-        iB = iC;
-      }
-      else
-      {
-        iE = iC;
-      }
-      iC = (iE + iB) / 2;
-    };
-    if (HArrPoles->Value(iC) == Param || Param == HArrPoles->Value(iC + 1))
-    {
-      return TLaw->Value(Param);
-    }
-  };
-  //  Calculate differentiation between approximated and local values of AngleAT
-  double AngP = TLaw->Value(Param), AngPo = HArrAngle->Value(iC), dAng = AngP - AngPo;
-  gp_Vec Tangent, Normal, BN;
-  frenet->D0(Param, Tangent, Normal, BN);
-  double DAng = CalcAngleAT(Tangent, Normal, HArrTangent->Value(iC), HArrNormal->Value(iC));
-  double DA   = diffAng(DAng, dAng);
-  // The correction (there is core of OCC78 bug)
-  if (std::abs(DA) > M_PI / 2.0)
-  {
-    AngP = AngPo + DAng;
-  };
-  return AngP;
+  theNormal =
+    Transported(aNode->Pnt, aNode->Tangent, aNode->Normal, myTrimmed->Value(theParam), theTangent);
+  theBiNormal = theTangent.Crossed(theNormal);
 }
 
 //=================================================================================================
@@ -697,25 +275,10 @@ bool GeomFill_CorrectedFrenet::D0(const double Param,
                                   gp_Vec&      BiNormal)
 {
   frenet->D0(Param, Tangent, Normal, BiNormal);
-  if (isFrenet)
+  if (!isFrenet)
   {
-    return true;
+    correct(Param, Tangent, Normal, BiNormal);
   }
-
-  double angleAT;
-  // angleAT = TLaw->Value(Param);
-  angleAT = GetAngleAT(Param); // OCC78
-
-  // rotation around Tangent
-  gp_Vec cross;
-  cross = Tangent.Crossed(Normal);
-  Normal.SetLinearForm(std::sin(angleAT),
-                       cross,
-                       (1 - std::cos(angleAT)),
-                       Tangent.Crossed(cross),
-                       Normal);
-  BiNormal = Tangent.Crossed(Normal);
-
   return true;
 }
 
@@ -730,37 +293,13 @@ bool GeomFill_CorrectedFrenet::D1(const double Param,
                                   gp_Vec&      DBiNormal)
 {
   frenet->D1(Param, Tangent, DTangent, Normal, DNormal, BiNormal, DBiNormal);
-  if (isFrenet)
+  if (!isFrenet)
   {
-    return true;
+    correct(Param, Tangent, Normal, BiNormal);
+    // The frame does not turn around the tangent: N' = -(N.T')T
+    DNormal   = Tangent * -Normal.Dot(DTangent);
+    DBiNormal = Tangent * -BiNormal.Dot(DTangent);
   }
-
-  double angleAT, d_angleAT;
-  double sina, cosa;
-
-  TLaw->D1(Param, angleAT, d_angleAT);
-  angleAT = GetAngleAT(Param); // OCC78
-
-  gp_Vec cross, dcross, tcross, dtcross, aux;
-  sina = std::sin(angleAT);
-  cosa = std::cos(angleAT);
-
-  cross = Tangent.Crossed(Normal);
-  dcross.SetLinearForm(1, DTangent.Crossed(Normal), Tangent.Crossed(DNormal));
-
-  tcross = Tangent.Crossed(cross);
-  dtcross.SetLinearForm(1, DTangent.Crossed(cross), Tangent.Crossed(dcross));
-
-  aux.SetLinearForm(sina, dcross, cosa * d_angleAT, cross);
-  aux.SetLinearForm(1 - cosa, dtcross, sina * d_angleAT, tcross, aux);
-  DNormal += aux;
-
-  Normal.SetLinearForm(sina, cross, (1 - cosa), tcross, Normal);
-
-  BiNormal = Tangent.Crossed(Normal);
-
-  DBiNormal.SetLinearForm(1, DTangent.Crossed(Normal), Tangent.Crossed(DNormal));
-
   return true;
 }
 
@@ -787,140 +326,78 @@ bool GeomFill_CorrectedFrenet::D2(const double Param,
              BiNormal,
              DBiNormal,
              D2BiNormal);
-  if (isFrenet)
+  if (!isFrenet)
   {
-    return true;
+    correct(Param, Tangent, Normal, BiNormal);
+    DNormal    = Tangent * -Normal.Dot(DTangent);
+    DBiNormal  = Tangent * -BiNormal.Dot(DTangent);
+    D2Normal   = Tangent * -Normal.Dot(D2Tangent) - DTangent * Normal.Dot(DTangent);
+    D2BiNormal = Tangent * -BiNormal.Dot(D2Tangent) - DTangent * BiNormal.Dot(DTangent);
+  }
+  return true;
+}
+
+//=================================================================================================
+
+void GeomFill_CorrectedFrenet::findIntervals(const GeomAbs_Shape               theShape,
+                                             NCollection_LinearVector<double>& theBounds) const
+{
+  GeomAbs_Shape aCurveShape = GeomAbs_CN;
+  switch (theShape)
+  {
+    case GeomAbs_C0:
+      aCurveShape = GeomAbs_C1;
+      break;
+    case GeomAbs_C1:
+      aCurveShape = GeomAbs_C2;
+      break;
+    case GeomAbs_C2:
+      aCurveShape = GeomAbs_C3;
+      break;
+    case GeomAbs_C3:
+    case GeomAbs_CN:
+      break;
+    default:
+      throw Standard_OutOfRange();
   }
 
-  double angleAT, d_angleAT, d2_angleAT;
-  double sina, cosa;
-  TLaw->D2(Param, angleAT, d_angleAT, d2_angleAT);
-  angleAT = GetAngleAT(Param); // OCC78
+  NCollection_Array1<double> aBounds(1, myCurve->NbIntervals(aCurveShape) + 1);
+  myCurve->Intervals(aBounds, aCurveShape);
 
-  gp_Vec cross, dcross, d2cross, tcross, dtcross, d2tcross, aux;
-  sina  = std::sin(angleAT);
-  cosa  = std::cos(angleAT);
-  cross = Tangent.Crossed(Normal);
-  dcross.SetLinearForm(1, DTangent.Crossed(Normal), Tangent.Crossed(DNormal));
-  d2cross.SetLinearForm(1,
-                        D2Tangent.Crossed(Normal),
-                        2,
-                        DTangent.Crossed(DNormal),
-                        Tangent.Crossed(D2Normal));
-
-  tcross = Tangent.Crossed(cross);
-  dtcross.SetLinearForm(1, DTangent.Crossed(cross), Tangent.Crossed(dcross));
-  d2tcross.SetLinearForm(1,
-                         D2Tangent.Crossed(cross),
-                         2,
-                         DTangent.Crossed(dcross),
-                         Tangent.Crossed(d2cross));
-
-  aux.SetLinearForm(sina,
-                    d2cross,
-                    2 * cosa * d_angleAT,
-                    dcross,
-                    cosa * d2_angleAT - sina * d_angleAT * d_angleAT,
-                    cross);
-
-  aux.SetLinearForm(1 - cosa,
-                    d2tcross,
-                    2 * sina * d_angleAT,
-                    dtcross,
-                    cosa * d_angleAT * d_angleAT + sina * d2_angleAT,
-                    tcross,
-                    aux);
-  D2Normal += aux;
-
-  /*  D2Normal += sina*(D2Tangent.Crossed(Normal) + 2*DTangent.Crossed(DNormal) +
-  Tangent.Crossed(D2Normal)) + 2*cosa*d_angleAT*(DTangent.Crossed(Normal) +
-  Tangent.Crossed(DNormal)) + (cosa*d2_angleAT - sina*d_angleAT*d_angleAT)*Tangent.Crossed(Normal) +
-  2*sina*d_angleAT*(DTangent.Crossed(Tangent.Crossed(Normal)) +
-  Tangent.Crossed(DTangent.Crossed(Normal)) + Tangent.Crossed(Tangent.Crossed(DNormal))) + (1 -
-  cosa)*(D2Tangent.Crossed(Tangent.Crossed(Normal)) + Tangent.Crossed(D2Tangent.Crossed(Normal)) +
-  Tangent.Crossed(Tangent.Crossed(D2Normal)) + 2*DTangent.Crossed(DTangent.Crossed(Normal)) +
-  2*DTangent.Crossed(Tangent.Crossed(DNormal)) + 2*Tangent.Crossed(DTangent.Crossed(DNormal)))
-  +
-  (cosa*d_angleAT*d_angleAT + sina*d2_angleAT)*Tangent.Crossed(Tangent.Crossed(Normal));*/
-
-  aux.SetLinearForm(sina, dcross, cosa * d_angleAT, cross);
-  aux.SetLinearForm(1 - cosa, dtcross, sina * d_angleAT, tcross, aux);
-  DNormal += aux;
-
-  Normal.SetLinearForm(sina, cross, (1 - cosa), tcross, Normal);
-
-  BiNormal = Tangent.Crossed(Normal);
-
-  DBiNormal.SetLinearForm(1, DTangent.Crossed(Normal), Tangent.Crossed(DNormal));
-
-  D2BiNormal.SetLinearForm(1,
-                           D2Tangent.Crossed(Normal),
-                           2,
-                           DTangent.Crossed(DNormal),
-                           Tangent.Crossed(D2Normal));
-
-  //
-  return true;
+  NCollection_Array1<double> aJumps(1, static_cast<int>(myJumps.Size()) + 2);
+  aJumps.ChangeFirst() = aBounds.First();
+  aJumps.ChangeLast()  = aBounds.Last();
+  std::copy(myJumps.cbegin(), myJumps.cend(), &aJumps.ChangeFirst() + 1);
+  GeomLib::FuseIntervals(aBounds, aJumps, theBounds, Precision::PConfusion(), true);
 }
 
 //=================================================================================================
 
 int GeomFill_CorrectedFrenet::NbIntervals(const GeomAbs_Shape S) const
 {
-  int NbFrenet, NbLaw;
-  NbFrenet = frenet->NbIntervals(S);
   if (isFrenet)
   {
-    return NbFrenet;
+    return frenet->NbIntervals(S);
   }
-
-  NbLaw = EvolAroundT->NbIntervals(S);
-  if (NbFrenet == 1)
-  {
-    return NbLaw;
-  }
-
-  NCollection_Array1<double>       FrenetInt(1, NbFrenet + 1);
-  NCollection_Array1<double>       LawInt(1, NbLaw + 1);
-  NCollection_LinearVector<double> Fusion;
-
-  frenet->Intervals(FrenetInt, S);
-  EvolAroundT->Intervals(LawInt, S);
-  GeomLib::FuseIntervals(FrenetInt, LawInt, Fusion, Precision::PConfusion(), true);
-
-  return static_cast<int>(Fusion.Size()) - 1;
+  NCollection_LinearVector<double> aBounds;
+  findIntervals(S, aBounds);
+  return static_cast<int>(aBounds.Size()) - 1;
 }
 
 //=================================================================================================
 
 void GeomFill_CorrectedFrenet::Intervals(NCollection_Array1<double>& T, const GeomAbs_Shape S) const
 {
-  int NbFrenet, NbLaw;
   if (isFrenet)
   {
     frenet->Intervals(T, S);
     return;
   }
-
-  NbFrenet = frenet->NbIntervals(S);
-  if (NbFrenet == 1)
+  NCollection_LinearVector<double> aBounds;
+  findIntervals(S, aBounds);
+  for (size_t anIndex = 0; anIndex < aBounds.Size(); ++anIndex)
   {
-    EvolAroundT->Intervals(T, S);
-  }
-
-  NbLaw = EvolAroundT->NbIntervals(S);
-
-  NCollection_Array1<double>       FrenetInt(1, NbFrenet + 1);
-  NCollection_Array1<double>       LawInt(1, NbLaw + 1);
-  NCollection_LinearVector<double> Fusion;
-
-  frenet->Intervals(FrenetInt, S);
-  EvolAroundT->Intervals(LawInt, S);
-  GeomLib::FuseIntervals(FrenetInt, LawInt, Fusion, Precision::PConfusion(), true);
-
-  for (size_t anIndex = 0; anIndex < Fusion.Size(); ++anIndex)
-  {
-    T.ChangeAt(anIndex) = Fusion.Value(anIndex);
+    T.ChangeAt(anIndex) = aBounds.Value(anIndex);
   }
 }
 
@@ -930,70 +407,29 @@ void GeomFill_CorrectedFrenet::SetInterval(const double First, const double Last
 {
   GeomFill_TrihedronLaw::SetInterval(First, Last);
   frenet->SetInterval(First, Last);
-  if (!isFrenet)
-  {
-    TLaw = EvolAroundT->Trim(First, Last, Precision::PConfusion() / 2);
-  }
 }
 
 //=================================================================================================
 
 GeomFill_Trihedron GeomFill_CorrectedFrenet::EvaluateBestMode()
 {
-  if (EvolAroundT.IsNull())
+  if (isFrenet || myCurve.IsNull())
   {
-    return GeomFill_IsFrenet; // Frenet
+    return GeomFill_IsFrenet;
   }
 
-  const double MaxAngle   = 3. * M_PI / 4.;
-  const double MaxTorsion = 100.;
-
-  double Step, u, v, tmin, tmax;
-  int    NbInt, i, j, k = 1;
-  NbInt = EvolAroundT->NbIntervals(GeomAbs_CN);
-  NCollection_Array1<double> Int(1, NbInt + 1);
-  EvolAroundT->Intervals(Int, GeomAbs_CN);
-  gp_Pnt2d old;
-  gp_Vec2d aVec, PrevVec;
-
-  int NbSamples = 10;
-  for (i = 1; i <= NbInt; i++)
+  constexpr double           MaxTorsion = 100.;
+  const int                  aNbInt     = NbIntervals(GeomAbs_CN);
+  NCollection_Array1<double> aBounds(1, aNbInt + 1);
+  Intervals(aBounds, GeomAbs_CN);
+  for (int i = 1; i <= aNbInt; ++i)
   {
-    tmin           = Int(i);
-    tmax           = Int(i + 1);
-    double Torsion = ComputeTorsion(tmin, myTrimmed);
-    if (std::abs(Torsion) > MaxTorsion)
+    if (std::abs(ComputeTorsion(aBounds(i), myTrimmed)) > MaxTorsion)
     {
-      return GeomFill_IsDiscreteTrihedron; // DiscreteTrihedron
-    }
-
-    occ::handle<Law_Function> trimmedlaw =
-      EvolAroundT->Trim(tmin, tmax, Precision::PConfusion() / 2);
-    Step = (Int(i + 1) - Int(i)) / NbSamples;
-    for (j = 0; j <= NbSamples; j++)
-    {
-      u = tmin + j * Step;
-      v = trimmedlaw->Value(u);
-      gp_Pnt2d point2d(u, v);
-      if (j != 0)
-      {
-        aVec.SetXY(point2d.XY() - old.XY());
-        if (k > 2)
-        {
-          double theAngle = PrevVec.Angle(aVec);
-          if (std::abs(theAngle) > MaxAngle)
-          {
-            return GeomFill_IsDiscreteTrihedron; // DiscreteTrihedron
-          }
-        }
-        PrevVec = aVec;
-      }
-      old = point2d;
-      k++;
+      return GeomFill_IsDiscreteTrihedron;
     }
   }
-
-  return GeomFill_IsCorrectedFrenet; // CorrectedFrenet
+  return GeomFill_IsCorrectedFrenet;
 }
 
 //=================================================================================================
@@ -1003,14 +439,19 @@ void GeomFill_CorrectedFrenet::GetAverageLaw(gp_Vec& ATangent, gp_Vec& ANormal, 
   if (isFrenet)
   {
     frenet->GetAverageLaw(ATangent, ANormal, ABiNormal);
+    return;
   }
-  else
+
+  ATangent = gp_Vec(0., 0., 0.);
+  ANormal  = gp_Vec(0., 0., 0.);
+  for (const Node& aNode : myNodes)
   {
-    ATangent  = AT;
-    ANormal   = AN;
-    ABiNormal = ATangent;
-    ABiNormal.Cross(ANormal);
+    ATangent += aNode.Tangent;
+    ANormal += aNode.Normal;
   }
+  ATangent /= static_cast<double>(myNodes.Size());
+  ANormal /= static_cast<double>(myNodes.Size());
+  ABiNormal = ATangent.Crossed(ANormal);
 }
 
 //=================================================================================================

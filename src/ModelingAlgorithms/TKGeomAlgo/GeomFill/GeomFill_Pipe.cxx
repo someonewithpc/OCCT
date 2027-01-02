@@ -226,6 +226,48 @@ static bool CheckSense(const NCollection_Sequence<occ::handle<Geom_Curve>>& Seq1
 }
 
 //=======================================================================
+// function : HasFrenetFrame
+// purpose  : Checks that the law gives the frame of Frenet on the whole path, and that no
+//            interval of the path ends opposite to its start. Init places both sections at the
+//            start of the path, and reports an error for other paths
+//=======================================================================
+static bool HasFrenetFrame(const occ::handle<Adaptor3d_Curve>&       thePath,
+                           const occ::handle<GeomFill_TrihedronLaw>& theLaw)
+{
+  constexpr int THE_NB_SAMPLES = 10;
+  if (thePath->GetType() < GeomAbs_BezierCurve)
+  {
+    return true;
+  }
+
+  GeomFill_Frenet aFrenet;
+  aFrenet.SetCurve(thePath);
+  const int                  aNbInt = aFrenet.NbIntervals(GeomAbs_C0);
+  NCollection_Array1<double> aBounds(1, aNbInt + 1);
+  aFrenet.Intervals(aBounds, GeomAbs_C0);
+
+  bool isFrenet = true;
+  for (int i = 1; i <= aNbInt && isFrenet; ++i)
+  {
+    aFrenet.SetInterval(aBounds(i), aBounds(i + 1));
+    theLaw->SetInterval(aBounds(i), aBounds(i + 1));
+    gp_Vec aStart, aTangent, aNormal, aFrenetNormal, aBiNormal;
+    theLaw->D0(aBounds(i), aStart, aNormal, aBiNormal);
+    for (int j = 0; j <= THE_NB_SAMPLES && isFrenet; ++j)
+    {
+      const double aParam =
+        (aBounds(i) * (THE_NB_SAMPLES - j) + aBounds(i + 1) * j) / THE_NB_SAMPLES;
+      theLaw->D0(aParam, aTangent, aNormal, aBiNormal);
+      aFrenet.D0(aParam, aTangent, aFrenetNormal, aBiNormal);
+      isFrenet = aNormal.IsEqual(aFrenetNormal, Precision::Confusion(), Precision::Confusion());
+    }
+    isFrenet = isFrenet && !aStart.IsOpposite(aTangent, Precision::Angular());
+  }
+  theLaw->SetInterval(thePath->FirstParameter(), thePath->LastParameter());
+  return isFrenet;
+}
+
+//=======================================================================
 // function : GeomFill_Pipe
 // purpose  : constructor with no parameters.
 //=======================================================================
@@ -697,7 +739,8 @@ void GeomFill_Pipe::Init(const occ::handle<Geom_Curve>& Path,
   {
     myLoc = new (GeomFill_CurveAndTrihedron)(TLaw);
 
-    if (!(myLoc->SetCurve(myAdpPath)))
+    myLoc->SetCurve(myAdpPath);
+    if (!HasFrenetFrame(myAdpPath, TLaw))
     {
       myStatus = GeomFill_ImpossibleContact;
       return;
