@@ -821,3 +821,44 @@ TEST(Extrema_GenExtPSTest, OverlappingSurface_FindsEachParameterOfThePoint)
   EXPECT_EQ(aNbFirst, 1);
   EXPECT_EQ(aNbLast, 1);
 }
+
+//=================================================================================================
+
+TEST(Extrema_GenExtPSTest, AlmostParallelDerivatives_PointOnSurfaceIsFound)
+{
+  // x = L * (u + v) + B * (u - v)^2, y = W * (u - v), z = H * (u - v)^2. Derivatives along u and v
+  // are 0.006 degrees apart
+  constexpr double           L = 20000.0, B = 300.0, W = 1.0, H = 2.0;
+  NCollection_Array2<gp_Pnt> aPoles(1, 3, 1, 3);
+  for (int i = 0; i <= 2; ++i)
+  {
+    for (int j = 0; j <= 2; ++j)
+    {
+      const double aSum    = 0.5 * (i + j);
+      const double aDiff   = 0.5 * (i - j);
+      const double aSquare = (i == 2 ? 1.0 : 0.0) - 0.5 * i * j + (j == 2 ? 1.0 : 0.0);
+      aPoles(i + 1, j + 1) = gp_Pnt(L * aSum + B * aSquare, W * aDiff, H * aSquare);
+    }
+  }
+  const GeomAdaptor_Surface anAdaptor(new Geom_BezierSurface(aPoles));
+
+  for (const gp_Pnt2d& aParam :
+       {gp_Pnt2d(0.13, 0.82), gp_Pnt2d(0.47, 0.51), gp_Pnt2d(0.71, 0.24), gp_Pnt2d(0.93, 0.36)})
+  {
+    const gp_Pnt           aPoint = anAdaptor.EvalD0(aParam.X(), aParam.Y());
+    const Extrema_GenExtPS anExtrema(aPoint,
+                                     anAdaptor,
+                                     20,
+                                     20,
+                                     Precision::PConfusion(),
+                                     Precision::PConfusion(),
+                                     Extrema_ExtFlag_MIN);
+    ASSERT_TRUE(anExtrema.IsDone());
+    double aDistance = RealLast();
+    for (int anExt = 1; anExt <= anExtrema.NbExt(); ++anExt)
+    {
+      aDistance = std::min(aDistance, std::sqrt(anExtrema.SquareDistance(anExt)));
+    }
+    EXPECT_LT(aDistance, Precision::Confusion()) << aParam.X() << " " << aParam.Y();
+  }
+}

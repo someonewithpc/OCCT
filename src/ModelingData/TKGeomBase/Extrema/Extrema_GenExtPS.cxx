@@ -1042,6 +1042,61 @@ gp_XY slopes(const Adaptor3d_Surface& theSurface,
                aLengthV > Precision::Confusion() ? aDelta.Dot(aD1.D1V) / aLengthV : 0.0);
 }
 
+//=================================================================================================
+
+//! Moves to the nearest point of the tangent plane, or part of the way if the whole step
+//! doesn't get nearer. Works even if the derivatives are almost parallel
+//! @return false if no step above tolerance inside the bounds decreases distance
+bool stepInTangentPlane(const Adaptor3d_Surface& theSurface,
+                        const gp_Pnt&            thePoint,
+                        const MathUtils_Vector&  theTolerance,
+                        const MathUtils_Vector&  theLower,
+                        const MathUtils_Vector&  theUpper,
+                        MathUtils_Vector&        theUV,
+                        double&                  theSquareDistance)
+{
+  const Geom_Surface::ResD2 aD2           = theSurface.EvalD2(theUV.At(0), theUV.At(1));
+  const gp_Vec              aNormal       = aD2.D1U.Crossed(aD2.D1V);
+  const double              aSquareNormal = aNormal.SquareMagnitude();
+  // At larger angles the other steps are faster
+  constexpr double THE_SQUARE_SINE = 1.0e-4;
+  if (aSquareNormal <= RealSmall()
+      || aSquareNormal > THE_SQUARE_SINE * aD2.D1U.SquareMagnitude() * aD2.D1V.SquareMagnitude())
+  {
+    return false;
+  }
+  const auto toParameters = [&](const gp_Vec& theVec) {
+    return gp_XY(theVec.Crossed(aD2.D1V).Dot(aNormal), aD2.D1U.Crossed(theVec).Dot(aNormal))
+           / aSquareNormal;
+  };
+  const gp_XY aStep = toParameters(gp_Vec(aD2.Point, thePoint));
+  // Second derivatives move the point inside the tangent plane, this takes it back
+  const gp_XY aBend =
+    toParameters(aD2.D2U * (-0.5 * aStep.X() * aStep.X()) - aD2.D2UV * (aStep.X() * aStep.Y())
+                 - aD2.D2V * (0.5 * aStep.Y() * aStep.Y()));
+  for (double aScale = 1.0; aScale * std::abs(aStep.X()) > theTolerance.At(0)
+                            || aScale * std::abs(aStep.Y()) > theTolerance.At(1);
+       aScale *= 0.5)
+  {
+    const gp_XY  aMove = (aStep + aBend * aScale) * aScale;
+    const double aU    = theUV.At(0) + aMove.X();
+    const double aV    = theUV.At(1) + aMove.Y();
+    if (aU < theLower.At(0) || aU > theUpper.At(0) || aV < theLower.At(1) || aV > theUpper.At(1))
+    {
+      continue;
+    }
+    const double aSquareDistance = thePoint.SquareDistance(theSurface.EvalD0(aU, aV));
+    if (aSquareDistance < theSquareDistance)
+    {
+      theUV.ChangeAt(0) = aU;
+      theUV.ChangeAt(1) = aV;
+      theSquareDistance = aSquareDistance;
+      return true;
+    }
+  }
+  return false;
+}
+
 } // namespace
 
 //=================================================================================================
@@ -1183,10 +1238,18 @@ void Extrema_GenExtPS::FindSolution(const gp_Pnt&                thePoint,
   bool         isSolved       = false; // last step was a solve in box
   bool         hasLeftCell    = false; // a step along a line has reached next node
   size_t       aDir           = 0;     // direction of last step along a line
-  for (;;)
+  for (int aNbSteps = 0;; ++aNbSteps)
   {
-    const bool       isFreeU = isFree(0);
-    const bool       isFreeV = isFree(1);
+    const bool isFreeU = isFree(0);
+    const bool isFreeV = isFree(1);
+    // Almost parallel derivatives make the other steps tiny. Steps in the tangent plane are slow
+    // far away from the surface, so they only take turns with the others
+    if (theIsMin && isFreeU && isFreeV && aNbSteps > 8 && aNbSteps % 3 == 0
+        && stepInTangentPlane(*myS, thePoint, aTolerance, aLower, anUpper, aUV, aDistance))
+    {
+      isSolved = true;
+      continue;
+    }
     MathUtils_Vector aNewUV(aUV);
     if (isSolved || (theIsMin && (!isFreeU || !isFreeV)))
     {
