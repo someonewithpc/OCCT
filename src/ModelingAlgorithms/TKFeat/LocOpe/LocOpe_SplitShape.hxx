@@ -25,6 +25,9 @@
 #include <TopTools_ShapeMapHasher.hxx>
 #include <NCollection_DataMap.hxx>
 #include <NCollection_Map.hxx>
+
+#include <memory>
+
 class TopoDS_Edge;
 class TopoDS_Vertex;
 class TopoDS_Wire;
@@ -76,6 +79,8 @@ public:
                                                                const TopoDS_Face& F);
 
 private:
+  class FaceWires;
+
   Standard_EXPORT bool AddOpenWire(const TopoDS_Wire& W, const TopoDS_Face& F);
 
   Standard_EXPORT bool AddClosedWire(const TopoDS_Wire& W, const TopoDS_Face& F);
@@ -89,6 +94,7 @@ private:
   NCollection_DataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> myMap;
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>                                     myDblE;
   NCollection_List<TopoDS_Shape>                                                             myLeft;
+  std::shared_ptr<FaceWires> myFaceWires; //!< wires on the plane that is split at the moment
 };
 
 #include <LocOpe_SplitShape.lxx>

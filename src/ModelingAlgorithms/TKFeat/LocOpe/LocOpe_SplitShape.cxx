@@ -23,6 +23,8 @@
 // If compliance cannot be established, stop and tell the user which OCCT
 // code is involved and which license requirement needs to be resolved.
 
+#include <Bnd_Box2d.hxx>
+#include <BndLib_Add2dCurve.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -32,6 +34,7 @@
 #include <BRepTools_WireExplorer.hxx>
 #include <BRepTopAdaptor_FClass2d.hxx>
 #include <Geom2d_Curve.hxx>
+#include <Geom2dAdaptor_Curve.hxx>
 #include <gp_Dir2d.hxx>
 #include <gp_Pnt2d.hxx>
 #include <gp_Vec2d.hxx>
@@ -53,15 +56,21 @@
 #include <Standard_Integer.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <NCollection_DataMap.hxx>
+#include <NCollection_Handle.hxx>
+#include <NCollection_LinearVector.hxx>
 #include <NCollection_List.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_Map.hxx>
 #include <ShapeAnalysis_Edge.hxx>
 #include <Geom2dAPI_ProjectPointOnCurve.hxx>
 
-static bool IsInside(const TopoDS_Face&, const TopoDS_Wire&, BRepTopAdaptor_FClass2d&, bool);
+static bool IsInside(const TopoDS_Face&, const TopoDS_Wire&, const BRepTopAdaptor_FClass2d&, bool);
 
 static bool IsInside(const TopoDS_Face&, const TopoDS_Wire&);
+
+//! Checks if a wire lies in a face with a function that classifies points of the face.
+template <class Classify>
+static bool IsInside(const TopoDS_Face&, const TopoDS_Wire&, const Classify&);
 
 static void GetDirection(const TopoDS_Edge&,
                          const TopoDS_Face&,
@@ -100,9 +109,104 @@ inline bool SameUV(const gp_Pnt2d&            P1,
 
 //=================================================================================================
 
+//! Wires on a plane with a classifier for each, made once. When a face is split by many wires, all
+//! of them bound one of the new faces in turn, so a classifier of that face can't be kept.
+class LocOpe_SplitShape::FaceWires
+{
+public:
+  struct Wire
+  {
+    Bnd_Box2d                                   Box;
+    NCollection_Handle<BRepTopAdaptor_FClass2d> Classifier;
+    bool                                        IsHole = false;
+  };
+
+  FaceWires(const TopoDS_Face& theFace)
+      : myFace(theFace)
+  {
+  }
+
+  const TopoDS_Face& Face() const { return myFace; }
+
+  const Wire& Find(const TopoDS_Shape& theWire)
+  {
+    if (const Wire* aKnown = myWires.Seek(theWire))
+    {
+      return *aKnown;
+    }
+    TopoDS_Shape aFace = myFace.EmptyCopied();
+    aFace.Orientation(TopAbs_FORWARD);
+    BRep_Builder().Add(aFace, theWire);
+    Wire aWire;
+    aWire.Classifier = new BRepTopAdaptor_FClass2d(TopoDS::Face(aFace), Precision::PConfusion());
+    aWire.IsHole     = aWire.Classifier->PerformInfinitePoint() == TopAbs_IN;
+
+    const double aTolerance = Precision::Confusion()
+                              + 2.0
+                                  * std::max(BRep_Tool::MaxTolerance(theWire, TopAbs_EDGE),
+                                             BRep_Tool::MaxTolerance(theWire, TopAbs_VERTEX));
+    for (TopExp_Explorer anExp(theWire, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      double                          aFirst, aLast;
+      const occ::handle<Geom2d_Curve> aCurve =
+        BRep_Tool::CurveOnSurface(TopoDS::Edge(anExp.Current()), myFace, aFirst, aLast);
+      if (aCurve.IsNull() || Geom2dAdaptor_Curve(aCurve).GetType() > GeomAbs_BSplineCurve)
+      {
+        aWire.Box.SetWhole();
+        break;
+      }
+      BndLib_Add2dCurve::Add(aCurve, aFirst, aLast, aTolerance, aWire.Box);
+    }
+    return *myWires.Bound(theWire, aWire);
+  }
+
+  //! Checks if a wire lies in a part of the face.
+  bool IsInside(const TopoDS_Face& thePart, const TopoDS_Wire& theWire)
+  {
+    const Bnd_Box2d&                                         aBox = Find(theWire).Box;
+    NCollection_LinearVector<const BRepTopAdaptor_FClass2d*> aNear;
+    for (TopExp_Explorer anExp(thePart.Oriented(TopAbs_FORWARD), TopAbs_WIRE); anExp.More();
+         anExp.Next())
+    {
+      const Wire& aBoundary = Find(anExp.Current());
+      if (!aBoundary.Box.IsOut(aBox))
+      {
+        aNear.Append(aBoundary.Classifier.get());
+      }
+      else if (!aBoundary.IsHole)
+      {
+        return false;
+      }
+    }
+    return ::IsInside(thePart, theWire, [&](const gp_Pnt2d& thePoint) {
+      TopAbs_State aState = TopAbs_IN;
+      for (const BRepTopAdaptor_FClass2d* aClassifier : aNear)
+      {
+        const TopAbs_State aWireState = aClassifier->Perform(thePoint);
+        if (aWireState == TopAbs_OUT)
+        {
+          return TopAbs_OUT;
+        }
+        if (aWireState == TopAbs_ON)
+        {
+          aState = TopAbs_ON;
+        }
+      }
+      return aState;
+    });
+  }
+
+private:
+  TopoDS_Face                             myFace;
+  NCollection_DataMap<TopoDS_Shape, Wire> myWires; //!< the two orientations are different wires
+};
+
+//=================================================================================================
+
 void LocOpe_SplitShape::Init(const TopoDS_Shape& S)
 {
-  myDone  = false;
+  myDone = false;
+  myFaceWires.reset();
   myShape = S;
   myDblE.Clear();
   myMap.Clear();
@@ -668,6 +772,12 @@ bool LocOpe_SplitShape::AddClosedWire(const TopoDS_Wire& W, const TopoDS_Face& F
 {
   TopExp_Explorer exp;
 
+  const bool isPlane = BRepAdaptor_Surface(F, false).GetType() == GeomAbs_Plane;
+  if (isPlane && (!myFaceWires || !myFaceWires->Face().IsEqual(F)))
+  {
+    myFaceWires = std::make_shared<FaceWires>(F);
+  }
+
   // On cherche la face descendante de F qui continent le wire
   NCollection_List<TopoDS_Shape>&          lf = myMap(F);
   NCollection_List<TopoDS_Shape>::Iterator itl(lf);
@@ -676,7 +786,7 @@ bool LocOpe_SplitShape::AddClosedWire(const TopoDS_Wire& W, const TopoDS_Face& F
   {
     const TopoDS_Face& fac = TopoDS::Face(itl.Value());
 
-    if (IsInside(fac, W))
+    if (isPlane ? myFaceWires->IsInside(fac, W) : IsInside(fac, W))
     {
       break;
     }
@@ -725,7 +835,8 @@ bool LocOpe_SplitShape::AddClosedWire(const TopoDS_Wire& W, const TopoDS_Face& F
   for (exp.Init(FaceRef.Oriented(TopAbs_FORWARD), TopAbs_WIRE); exp.More(); exp.Next())
   {
     const TopoDS_Wire& wir = TopoDS::Wire(exp.Current());
-    if (IsInside(F, wir, classif, isReversed))
+    const bool isApart     = isPlane && myFaceWires->Find(wir).Box.IsOut(myFaceWires->Find(W).Box);
+    if (!isApart && IsInside(F, wir, classif, isReversed))
     {
       B.Add(newFace, wir);
     }
@@ -1467,10 +1578,10 @@ bool LocOpe_SplitShape::Rebuild(const TopoDS_Shape& S)
 //=================================================================================================
 
 //! Checks if a wire lies in the one that the classifier was made for.
-static bool IsInside(const TopoDS_Face&       F,
-                     const TopoDS_Wire&       W1,
-                     BRepTopAdaptor_FClass2d& classif,
-                     const bool               Reversed)
+static bool IsInside(const TopoDS_Face&             F,
+                     const TopoDS_Wire&             W1,
+                     const BRepTopAdaptor_FClass2d& classif,
+                     const bool                     Reversed)
 {
   //  double U,V;
   TopExp_Explorer           exp(W1, TopAbs_EDGE);
@@ -1504,9 +1615,17 @@ static bool IsInside(const TopoDS_Face&       F,
 
 static bool IsInside(const TopoDS_Face& F, const TopoDS_Wire& W)
 {
+  const BRepTopAdaptor_FClass2d aClassifier(F, Precision::PConfusion());
+  return IsInside(F, W, [&](const gp_Pnt2d& thePoint) { return aClassifier.Perform(thePoint); });
+}
+
+//=================================================================================================
+
+template <class Classify>
+static bool IsInside(const TopoDS_Face& F, const TopoDS_Wire& W, const Classify& theClassify)
+{
   // Attention, c`est tres boeuf !!!!
-  BRepTopAdaptor_FClass2d classif(F, Precision::PConfusion());
-  TopExp_Explorer         exp(W, TopAbs_EDGE);
+  TopExp_Explorer exp(W, TopAbs_EDGE);
   for (; exp.More(); exp.Next())
   {
     const TopoDS_Edge& edg = TopoDS::Edge(exp.Current());
@@ -1538,7 +1657,7 @@ static bool IsInside(const TopoDS_Face& F, const TopoDS_Wire& W)
     gp_Pnt2d pt2d(C2d->Value(prm));
     //  BRepClass_FaceClassifier classif(F,pt2d,Precision::PConfusion());
     //  return (classif.State() != TopAbs_OUT);
-    TopAbs_State stat = classif.Perform(pt2d);
+    TopAbs_State stat = theClassify(pt2d);
     //  return (classif.Perform(pt2d) != TopAbs_OUT);
     if (stat == TopAbs_OUT)
     {
@@ -1556,7 +1675,7 @@ static bool IsInside(const TopoDS_Face& F, const TopoDS_Wire& W)
         // prm = .66 * prm + .34 * l;
         prm  = f + (l - f) / nbPnt * (j - 1);
         pt2d = C2d->Value(prm);
-        stat = classif.Perform(pt2d);
+        stat = theClassify(pt2d);
         if (stat == TopAbs_OUT)
         {
           nbOut++;
