@@ -22,6 +22,8 @@
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_ShapeSet.hxx>
 #include <BRep_Tool.hxx>
@@ -70,6 +72,7 @@
 #include <cmath>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -882,4 +885,46 @@ TEST(BRepToolsTest, OverlongShapeTableName_StopsAtBufferSize)
   TopoDS_Shape       aRead;
   EXPECT_NO_THROW(BRepTools::Read(aRead, aStream, BRep_Builder()));
   EXPECT_TRUE(aRead.IsNull());
+}
+
+//==================================================================================================
+
+TEST(BRepToolsTest, TextFormat_KeepsEdgeRanges)
+{
+  // Ranges of all curves of the edges
+  const auto aRangesOf = [](const TopoDS_Shape& theShape) {
+    std::vector<double> aRanges;
+    for (TopExp_Explorer aFaceExp(theShape, TopAbs_FACE); aFaceExp.More(); aFaceExp.Next())
+    {
+      const TopoDS_Face& aFace = TopoDS::Face(aFaceExp.Current());
+      for (TopExp_Explorer anExp(aFace, TopAbs_EDGE); anExp.More(); anExp.Next())
+      {
+        const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+        double             aFirst = 0.0, aLast = 0.0;
+        if (!BRep_Tool::Degenerated(anEdge))
+        {
+          BRep_Tool::Range(anEdge, aFirst, aLast);
+          aRanges.insert(aRanges.end(), {aFirst, aLast});
+        }
+        BRep_Tool::Range(anEdge, aFace, aFirst, aLast);
+        aRanges.insert(aRanges.end(), {aFirst, aLast});
+      }
+    }
+    return aRanges;
+  };
+
+  const TopoDS_Shape aCylinder = BRepPrimAPI_MakeCylinder(5.0, 100.0 / 7.0).Shape();
+  const TopoDS_Shape aSphere   = BRepPrimAPI_MakeSphere(5.0).Shape();
+  const TopoDS_Shape aTurned =
+    BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(1.0, 2.0, 3.0), gp_Dir(1.0, 2.0, 3.0)), 5.0, 2.0, 1.0)
+      .Shape();
+  for (const TopoDS_Shape& aShape : {aCylinder, aSphere, aTurned})
+  {
+    std::stringstream aStream;
+    BRepTools::Write(aShape, aStream);
+    TopoDS_Shape aResult;
+    BRep_Builder aBuilder;
+    BRepTools::Read(aResult, aStream, aBuilder);
+    EXPECT_EQ(aRangesOf(aResult), aRangesOf(aShape));
+  }
 }

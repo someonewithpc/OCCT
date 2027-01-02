@@ -19,9 +19,11 @@ set f2 [open $aTmpFile "r"]
 set string2 [read $f2]
 close $f2
 
-set newstr [string trim $string2]
-if { [string first $newstr [string trim $string1]] == -1 } {
-  puts "Error: strings is not equal"
+# Older files have fewer digits, so compare the flags of the shapes.
+set flags1 [regexp -all -inline -line {^[01]{7}$} $string1]
+set flags2 [regexp -all -inline -line {^[01]{7}$} $string2]
+if { [llength $flags1] == 0 || $flags1 != $flags2 } {
+  puts "Error: flags of the shapes are not equal"
 }
 
 file delete -force $aTmpFile

@@ -519,8 +519,8 @@ void TopTools_ShapeSet::Write(Standard_OStream& OS, const Message_ProgressRange&
   // always use C locale for writing shapes
   std::locale anOldLocale = OS.imbue(std::locale::classic());
 
-  // use 15-digit precision
-  std::streamsize prec = OS.precision(15);
+  // 17 digits are enough to read back the same number
+  std::streamsize prec = OS.precision(17);
 
   // write the copyright
   OS << "\n" << THE_ASCII_VERSIONS[myFormatNb] << "\n";
