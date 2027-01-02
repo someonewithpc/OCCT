@@ -6,5 +6,6 @@ set(OCCT_TKFeat_GTests_FILES
   BRepFeat_MakeLinearForm_Test.cxx
   BRepFeat_MakePrism_Test.cxx
   BRepFeat_MakeRevolutionForm_Test.cxx
+  BRepFeat_SplitShape_Test.cxx
   LocOpe_FindEdges_Test.cxx
 )
