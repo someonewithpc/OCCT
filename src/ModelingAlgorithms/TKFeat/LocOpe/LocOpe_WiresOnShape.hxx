@@ -23,6 +23,7 @@
 #include <TopoDS_Shape.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <NCollection_IndexedDataMap.hxx>
+#include <NCollection_IndexedMap.hxx>
 #include <NCollection_Map.hxx>
 #include <NCollection_DataMap.hxx>
 #include <Standard_Integer.hxx>
@@ -113,6 +114,8 @@ private:
   NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> myMap;
   bool                                                                     myDone;
   int                                                                      myIndex;
+  TopoDS_Shape myBoundFace; //!< last face in Bind()
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> myBoundFaceEdges;
 };
 
 #include <LocOpe_WiresOnShape.lxx>

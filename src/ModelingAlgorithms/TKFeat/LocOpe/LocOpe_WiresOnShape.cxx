@@ -174,6 +174,8 @@ void LocOpe_WiresOnShape::Init(const TopoDS_Shape& S)
   myDone          = false;
   myMap.Clear();
   myMapEF.Clear();
+  myBoundFace.Nullify();
+  myBoundFaceEdges.Clear();
 }
 
 //=================================================================================================
@@ -204,16 +206,13 @@ void LocOpe_WiresOnShape::Bind(const TopoDS_Edge& E, const TopoDS_Face& F)
   //  if (!myMapEF.IsBound(E)) {
   if (!myMapEF.Contains(E))
   {
-    //    for (TopExp_Explorer exp(F,TopAbs_EDGE);exp.More();exp.Next()) {
-    TopExp_Explorer exp(F, TopAbs_EDGE);
-    for (; exp.More(); exp.Next())
+    if (!myBoundFace.IsEqual(F))
     {
-      if (exp.Current().IsSame(E))
-      {
-        break;
-      }
+      myBoundFace = F;
+      myBoundFaceEdges.Clear();
+      TopExp::MapShapes(F, TopAbs_EDGE, myBoundFaceEdges);
     }
-    if (!exp.More())
+    if (!myBoundFaceEdges.Contains(E))
     {
       //      myMapEF.Bind(E,F);
       myMapEF.Add(E, F);
