@@ -59,7 +59,7 @@
 #include <ShapeAnalysis_Edge.hxx>
 #include <Geom2dAPI_ProjectPointOnCurve.hxx>
 
-static bool IsInside(const TopoDS_Face&, const TopoDS_Wire&, const TopoDS_Wire&);
+static bool IsInside(const TopoDS_Face&, const TopoDS_Wire&, BRepTopAdaptor_FClass2d&, bool);
 
 static bool IsInside(const TopoDS_Face&, const TopoDS_Wire&);
 
@@ -698,7 +698,8 @@ bool LocOpe_SplitShape::AddClosedWire(const TopoDS_Wire& W, const TopoDS_Face& F
   //  BRepGProp::SurfaceProperties (newFace,GP);
   //  if (GP.Mass() < 0) {
   BRepTopAdaptor_FClass2d classif(newFace, Precision::PConfusion());
-  if (classif.PerformInfinitePoint() == TopAbs_IN)
+  const bool              isReversed = classif.PerformInfinitePoint() == TopAbs_IN;
+  if (isReversed)
   {
     // le wire donne defini un trou
     aLocalFace = F.EmptyCopied();
@@ -724,7 +725,7 @@ bool LocOpe_SplitShape::AddClosedWire(const TopoDS_Wire& W, const TopoDS_Face& F
   for (exp.Init(FaceRef.Oriented(TopAbs_FORWARD), TopAbs_WIRE); exp.More(); exp.Next())
   {
     const TopoDS_Wire& wir = TopoDS::Wire(exp.Current());
-    if (IsInside(F, wir, W))
+    if (IsInside(F, wir, classif, isReversed))
     {
       B.Add(newFace, wir);
     }
@@ -1465,33 +1466,12 @@ bool LocOpe_SplitShape::Rebuild(const TopoDS_Shape& S)
 
 //=================================================================================================
 
-static bool IsInside(const TopoDS_Face& F, const TopoDS_Wire& W1, const TopoDS_Wire& W2)
+//! Checks if a wire lies in the one that the classifier was made for.
+static bool IsInside(const TopoDS_Face&       F,
+                     const TopoDS_Wire&       W1,
+                     BRepTopAdaptor_FClass2d& classif,
+                     const bool               Reversed)
 {
-  // Attention, c`est tres boeuf !!!!
-  BRep_Builder B;
-  TopoDS_Shape aLocalShape = F.EmptyCopied();
-  TopoDS_Face  newFace     = TopoDS::Face(aLocalShape);
-  //  TopoDS_Face newFace = TopoDS::Face(F.EmptyCopied());
-
-  // TopAbs_Orientation orWire = W2.Orientation();
-
-  newFace.Orientation(TopAbs_FORWARD);
-  B.Add(newFace, W2);
-  //  GProp_GProps GP;
-  //  BRepGProp::SurfaceProperties(newFace,GP);
-  //  if (GP.Mass() < 0) {
-  BRepTopAdaptor_FClass2d classif(newFace, Precision::PConfusion());
-  bool                    Reversed = false;
-  if (classif.PerformInfinitePoint() == TopAbs_IN)
-  {
-    // le wire donne defini un trou
-    //     newFace = TopoDS::Face(F.EmptyCopied());
-    //     newFace.Orientation(TopAbs_FORWARD);
-    //     orWire = TopAbs::Reverse(orWire);
-    //     B.Add(newFace,W2.Oriented(orWire));
-    Reversed = true;
-  }
-
   //  double U,V;
   TopExp_Explorer           exp(W1, TopAbs_EDGE);
   const TopoDS_Edge&        edg = TopoDS::Edge(exp.Current());
@@ -1525,7 +1505,8 @@ static bool IsInside(const TopoDS_Face& F, const TopoDS_Wire& W1, const TopoDS_W
 static bool IsInside(const TopoDS_Face& F, const TopoDS_Wire& W)
 {
   // Attention, c`est tres boeuf !!!!
-  TopExp_Explorer exp(W, TopAbs_EDGE);
+  BRepTopAdaptor_FClass2d classif(F, Precision::PConfusion());
+  TopExp_Explorer         exp(W, TopAbs_EDGE);
   for (; exp.More(); exp.Next())
   {
     const TopoDS_Edge& edg = TopoDS::Edge(exp.Current());
@@ -1557,8 +1538,7 @@ static bool IsInside(const TopoDS_Face& F, const TopoDS_Wire& W)
     gp_Pnt2d pt2d(C2d->Value(prm));
     //  BRepClass_FaceClassifier classif(F,pt2d,Precision::PConfusion());
     //  return (classif.State() != TopAbs_OUT);
-    BRepTopAdaptor_FClass2d classif(F, Precision::PConfusion());
-    TopAbs_State            stat = classif.Perform(pt2d);
+    TopAbs_State stat = classif.Perform(pt2d);
     //  return (classif.Perform(pt2d) != TopAbs_OUT);
     if (stat == TopAbs_OUT)
     {
