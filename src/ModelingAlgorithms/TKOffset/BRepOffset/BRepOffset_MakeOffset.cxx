@@ -2517,6 +2517,13 @@ void BRepOffset_MakeOffset::CorrectConicalFaces()
       {
         gp_Vec aVec1(fPnt, mPnt);
         gp_Vec aVec2(fPnt, lPnt);
+        if (fPnt.Distance(lPnt) <= Precision::Confusion())
+        {
+          // The edge is a full circle, its first quarter gives the direction.
+          const double aQuarter = 0.25 * (3.0 * f + l);
+          aVec2                 = aVec1;
+          aVec1                 = gp_Vec(fPnt, BRepAdaptor_Curve(CurEdge, aFace).Value(aQuarter));
+        }
         gp_Vec aNorm   = aVec1.Crossed(aVec2);
         gp_Pnt theApex = BRep_Tool::Pnt(anApex);
         gp_Vec ApexToFpnt(theApex, fPnt);

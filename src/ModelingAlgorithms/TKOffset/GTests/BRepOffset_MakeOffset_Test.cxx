@@ -47,6 +47,7 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -1623,4 +1624,24 @@ TEST(BRepOffsetTest, Surface_OffsetOfOffsetSurface_AddsDistancesOnOneBasis)
   const occ::handle<Geom_Surface> aBack = BRepOffset::Surface(aStart, -aFirst, aStatus);
   ASSERT_FALSE(occ::down_cast<Geom_BezierSurface>(aBack).IsNull());
   EXPECT_LT(aBack->EvalD0(0.3, 0.7).Distance(aBasis->EvalD0(0.3, 0.7)), 1.e-15);
+}
+
+// Coordinates far from the origin round the first and last points of the circle around the apex to
+// the same point.
+TEST(BRepOffset_MakeOffsetTest, FullCone_SameOffsetAtAnyPosition)
+{
+  for (const double aShift : {0.0, 100.0, -1000.0})
+  {
+    const gp_Ax2          anAxes(gp_Pnt(aShift, aShift, aShift), gp::DZ());
+    const TopoDS_Shape    aCone = BRepPrimAPI_MakeCone(anAxes, 5.0, 0.0, 10.0).Shape();
+    BRepOffset_MakeOffset anOffset;
+    anOffset.Initialize(aCone, 1.0, 1.0e-4, BRepOffset_Skin, false, false, GeomAbs_Arc);
+    anOffset.MakeOffsetShape();
+    ASSERT_TRUE(anOffset.IsDone());
+    EXPECT_TRUE(BRepCheck_Analyzer(anOffset.Shape()).IsValid());
+
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(anOffset.Shape(), aProps);
+    EXPECT_NEAR(aProps.Mass(), 583.52126, 1.0e-3);
+  }
 }
