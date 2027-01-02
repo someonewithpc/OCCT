@@ -471,15 +471,9 @@ void LocOpe_Spliter::Perform(const occ::handle<LocOpe_WiresOnShape>& PW)
     const TopoDS_Face& fac = TopoDS::Face(exp.Current());
     for (exp2.Init(fac, TopAbs_EDGE); exp2.More(); exp2.Next())
     {
-      const TopoDS_Edge& edg = TopoDS::Edge(exp2.Current());
-      for (itms.Initialize(mapE); itms.More(); itms.Next())
-      {
-        if (itms.Key().IsSame(edg) && edg.Orientation() == itms.Key().Orientation())
-        {
-          break;
-        }
-      }
-      if (itms.More())
+      const TopoDS_Edge& edg  = TopoDS::Edge(exp2.Current());
+      const auto         aCut = mapE.Contained(edg);
+      if (aCut && aCut->get().Orientation() == edg.Orientation())
       {
         break;
       }
@@ -542,29 +536,26 @@ void LocOpe_Spliter::Perform(const occ::handle<LocOpe_WiresOnShape>& PW)
     }
   }
 
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+    aFacesOfEdges;
+  TopExp::MapShapesAndAncestors(myRes, TopAbs_EDGE, TopAbs_FACE, aFacesOfEdges);
   while (Mapebord.Extent() != 0)
   {
     itms.Initialize(Mapebord);
     TopoDS_Shape edg = itms.Key();
 
-    for (itms.Initialize(mapV); itms.More(); itms.Next())
+    // face a gauche
+    TopoDS_Shape fac;
+    for (const TopoDS_Shape& aFace : aFacesOfEdges.FindFromKey(edg))
     {
-      const TopoDS_Shape& fac = itms.Key();
-      for (exp.Init(fac, TopAbs_EDGE); exp.More(); exp.Next())
+      if (const auto aRight = mapV.Contained(aFace))
       {
-        if (exp.Current().IsSame(edg))
-        {
-          break;
-        }
-      }
-      if (exp.More())
-      {
-        break; // face a gauche
+        fac = *aRight;
+        break;
       }
     }
-    if (itms.More())
+    if (!fac.IsNull())
     {
-      TopoDS_Shape fac = itms.Key();
       for (exp.Init(fac, TopAbs_EDGE); exp.More(); exp.Next())
       {
         if (!Mapebord.Add(exp.Current()))
