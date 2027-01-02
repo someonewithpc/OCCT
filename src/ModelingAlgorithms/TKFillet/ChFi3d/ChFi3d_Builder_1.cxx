@@ -41,6 +41,7 @@
 #include <NCollection_Sequence.hxx>
 #include <NCollection_HSequence.hxx>
 #include <ChFiDS_Stripe.hxx>
+#include <NCollection_DataMap.hxx>
 #include <NCollection_List.hxx>
 #include <ChFiDS_Spine.hxx>
 #include <ChFiDS_State.hxx>
@@ -87,7 +88,9 @@ bool isRegularEdge(const TopoDS_Edge& theEdge,
 
 } // namespace
 
-static void ReorderFaces(TopoDS_Face&         theF1,
+// Puts the face of <theF1>, <theF2> that is on the side of <theFirstFace> into <theF1>.
+// Returns false if the walk around the vertex finds neither, as on a non-manifold edge.
+static bool ReorderFaces(TopoDS_Face&         theF1,
                          TopoDS_Face&         theF2,
                          const TopoDS_Face&   theFirstFace,
                          const TopoDS_Edge&   thePrevEdge,
@@ -96,12 +99,12 @@ static void ReorderFaces(TopoDS_Face&         theF1,
 {
   if (theF1.IsSame(theFirstFace))
   {
-    return;
+    return true;
   }
   else if (theF2.IsSame(theFirstFace))
   {
     std::swap(theF1, theF2);
-    return;
+    return true;
   }
 
   // Loop until find <theF1> or <theF2>
@@ -109,6 +112,9 @@ static void ReorderFaces(TopoDS_Face&         theF1,
   TopoDS_Edge CurEdge;
   TopoDS_Face PrevFace = theFirstFace;
   TopoDS_Face CurFace;
+
+  // An edge has two sides, so passing one for the third time repeats the walk.
+  NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher> aNbPasses;
   for (;;)
   {
     NCollection_IndexedDataMap<TopoDS_Shape,
@@ -129,13 +135,18 @@ static void ReorderFaces(TopoDS_Face&         theF1,
                                                              : TopoDS::Face(Flist.First());
       if (CurFace.IsSame(theF1))
       {
-        return;
+        return true;
       }
       else if (CurFace.IsSame(theF2))
       {
         std::swap(theF1, theF2);
-        return;
+        return true;
       }
+    }
+
+    if (CurEdge.IsNull() || ++aNbPasses.TryBound(CurEdge, 0) > 2)
+    {
+      return false;
     }
 
     PrevEdge = CurEdge;
@@ -1066,7 +1077,11 @@ bool ChFi3d_Builder::PerformElement(const occ::handle<ChFiDS_Spine>& Spine,
             Spine->SetEdges(Ec);
             TopoDS_Face CurF1, CurF2;
             ChFi3d_conexfaces(Ec, CurF1, CurF2, myEFMap);
-            ReorderFaces(CurF1, CurF2, FirstFace, PrevEdge, CommonVertex, myEFMap);
+            if (!ReorderFaces(CurF1, CurF2, FirstFace, PrevEdge, CommonVertex, myEFMap))
+            {
+              Spine->SetErrorStatus(ChFiDS_NonManifoldEdge);
+              return true;
+            }
             myEdgeFirstFace.Bind(Ec, CurF1);
             if (Offset > 0)
             {
@@ -1172,7 +1187,11 @@ bool ChFi3d_Builder::PerformElement(const occ::handle<ChFiDS_Spine>& Spine,
               Spine->PutInFirst(Ec);
               TopoDS_Face CurF1, CurF2;
               ChFi3d_conexfaces(Ec, CurF1, CurF2, myEFMap);
-              ReorderFaces(CurF1, CurF2, FirstFace, PrevEdge, CommonVertex, myEFMap);
+              if (!ReorderFaces(CurF1, CurF2, FirstFace, PrevEdge, CommonVertex, myEFMap))
+              {
+                Spine->SetErrorStatus(ChFiDS_NonManifoldEdge);
+                return true;
+              }
               myEdgeFirstFace.Bind(Ec, CurF1);
               if (Offset > 0)
               {

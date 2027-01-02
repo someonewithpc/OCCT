@@ -12,6 +12,7 @@
 // commercial license or contractual agreement.
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -19,6 +20,7 @@
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRep_Tool.hxx>
@@ -36,6 +38,8 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Vertex.hxx>
+#include <gp.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
 
@@ -281,4 +285,34 @@ TYPED_TEST(ChFi3d_NonManifoldTest, CylinderSeamEdge_TwoUsesOnOneFace_BuildRaises
   aMaker.Add(THE_SIZE, aSeam);
   EXPECT_THROW(aMaker.Build(), Standard_Failure);
   EXPECT_FALSE(aMaker.IsDone());
+}
+
+// A round pocket touches the side wall of a plate along a line, an inner edge of the wall with
+// three face uses. The tangent contour around the bottom of the pocket passes the end of this line.
+TYPED_TEST(ChFi3d_NonManifoldTest, PocketTouchingWall_BottomContour_Fails)
+{
+  const double       aRadius = 0.5 * THE_SIDE;
+  const TopoDS_Shape aPlate  = BRepPrimAPI_MakeBox(2.0 * THE_SIDE, 2.0 * THE_SIDE, THE_HEIGHT);
+  const gp_Ax2       anAxes(gp_Pnt(THE_SIDE, aRadius, 0.5 * THE_HEIGHT), gp::DZ());
+  const TopoDS_Shape aTool   = BRepPrimAPI_MakeCylinder(anAxes, aRadius, THE_HEIGHT);
+  const TopoDS_Shape aPocket = BRepAlgoAPI_Cut(aPlate, aTool).Shape();
+
+  int aNbBottomEdges = 0;
+  for (TopExp_Explorer anExp(aPocket, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge&      anEdge = TopoDS::Edge(anExp.Current());
+    const BRepAdaptor_Curve aCurve(anEdge);
+    if (aCurve.GetType() != GeomAbs_Circle
+        || std::abs(aCurve.Circle().Location().Z() - 0.5 * THE_HEIGHT) > Precision::Confusion())
+    {
+      continue;
+    }
+    ++aNbBottomEdges;
+    TypeParam aMaker(aPocket);
+    aMaker.Add(0.1 * THE_SIZE, anEdge);
+    ASSERT_NO_THROW(aMaker.Build());
+    EXPECT_FALSE(aMaker.IsDone());
+    expectNonManifoldStatus(aMaker, 1);
+  }
+  EXPECT_GT(aNbBottomEdges, 0);
 }
